@@ -1,0 +1,982 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  BookOpen,
+  Cable,
+  Cpu,
+  Download,
+  Eraser,
+  Eye,
+  Flame,
+  FolderOpen,
+  GitBranch,
+  Pause,
+  Play,
+  RefreshCw,
+  Trash2,
+  Undo2,
+  Upload,
+  Volume2,
+  VolumeX,
+  Zap,
+} from 'lucide-react';
+import { DatasheetModal } from './components/DatasheetModal';
+import { Ed1000bUnit, InteractionMode } from './components/Ed1000bUnit';
+import { SchematicModal } from './components/SchematicModal';
+import {
+  RAIL_HOLE_COLS,
+  getElectricalGroup,
+  getNodeFriendlyName,
+} from './sim/boardLayout';
+import { simulateCircuit } from './sim/engine';
+import { IC_CATALOG, IC_LIST } from './sim/icCatalog';
+import { CIRCUIT_PRESETS } from './sim/presets';
+import {
+  FlipFlopInternalState,
+  IcType,
+  LabControlsState,
+  LogicLevel,
+  PlacedIc,
+  Wire,
+  WireColor,
+} from './sim/types';
+
+const WIRE_COLORS: Array<{ color: WireColor; name: string }> = [
+  { color: '#ef4444', name: 'Vermelho (+5V)' },
+  { color: '#1e293b', name: 'Preto (GND)' },
+  { color: '#22c55e', name: 'Verde' },
+  { color: '#eab308', name: 'Amarelo' },
+  { color: '#3b82f6', name: 'Azul' },
+  { color: '#f97316', name: 'Laranja' },
+  { color: '#a855f7', name: 'Roxo' },
+  { color: '#e2e8f0', name: 'Branco' },
+];
+
+const STORAGE_KEY = 'ed1000b_saved_circuit_v1';
+
+interface HistorySnapshot {
+  ics: PlacedIc[];
+  wires: Wire[];
+}
+
+function nearestRailCol(col: number): number {
+  let best = RAIL_HOLE_COLS[0];
+  let bestDist = Math.abs(col - best);
+  for (const rc of RAIL_HOLE_COLS) {
+    const d = Math.abs(col - rc);
+    if (d < bestDist) {
+      bestDist = d;
+      best = rc;
+    }
+  }
+  return best;
+}
+
+export default function App() {
+  const initialPreset = CIRCUIT_PRESETS[0];
+
+  const [ics, setIcs] = useState<PlacedIc[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed.ics)) return parsed.ics;
+      }
+    } catch {
+      // ignore
+    }
+    return initialPreset.ics;
+  });
+
+  const [wires, setWires] = useState<Wire[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed.wires)) return parsed.wires;
+      }
+    } catch {
+      // ignore
+    }
+    return initialPreset.wires;
+  });
+
+  const [history, setHistory] = useState<HistorySnapshot[]>([]);
+  const [activePresetId, setActivePresetId] = useState<string>('lab-photo');
+
+  const [controls, setControls] = useState<LabControlsState>({
+    powerOn: true,
+    switches: initialPreset.switches ?? [false, false, false, false, false],
+    pulserPressed: false,
+    momentaryPressed: false,
+    leftCommonMode: 'CATHODE',
+    rightCommonMode: 'CATHODE',
+    pot10k: 0.5,
+    pot500k: 0.5,
+    clock1Hz: false,
+    clock10Hz: false,
+    clock100Hz: false,
+    ac5v: false,
+    ttlFloatingHigh: true,
+  });
+
+  const [clocksPaused, setClocksPaused] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [mode, setMode] = useState<InteractionMode>('wire');
+  const [placingIcType, setPlacingIcType] = useState<IcType | null>(null);
+  const [activeWireColor, setActiveWireColor] = useState<string>('#3b82f6');
+  const [showPinouts, setShowPinouts] = useState(true);
+  const [showLiveSignals, setShowLiveSignals] = useState(false);
+  const [selectedIcId, setSelectedIcId] = useState<string | null>(null);
+  const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
+  const [datasheetIc, setDatasheetIc] = useState<IcType | null>(null);
+  const [showSchematicModal, setShowSchematicModal] = useState(false);
+  const [hoverInfo, setHoverInfo] = useState<{ nodeId: string | null; icPin: string | null }>({
+    nodeId: null,
+    icPin: null,
+  });
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const ffStateRef = useRef<Map<string, FlipFlopInternalState>>(new Map());
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const oscRef = useRef<OscillatorNode | null>(null);
+
+  // Persist circuit to localStorage automatically
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ics, wires }));
+    } catch {
+      // ignore storage quota
+    }
+  }, [ics, wires]);
+
+  // Run synchronous circuit simulation
+  const sim = useMemo(() => {
+    const res = simulateCircuit(ics, wires, controls, ffStateRef.current);
+    ffStateRef.current = res.nextFlipFlopStates;
+    return res;
+  }, [ics, wires, controls]);
+
+  // Play brief electrical short "zap" sound when an IC burns
+  const playBurnZap = useCallback(() => {
+    if (!soundEnabled) return;
+    try {
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioContext();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(320, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(55, ctx.currentTime + 0.28);
+      gain.gain.setValueAtTime(0.09, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.31);
+    } catch {
+      // ignore audio blocked
+    }
+  }, [soundEnabled]);
+
+  // Permanently mark any newly shorted ICs as burned (until replaced!)
+  useEffect(() => {
+    if (sim.newlyBurnedIcs.size === 0) return;
+    playBurnZap();
+    const firstBurnedId = sim.newlyBurnedIcs.keys().next().value as string | undefined;
+    setIcs((prev) =>
+      prev.map((ic) => {
+        const reason = sim.newlyBurnedIcs.get(ic.id);
+        if (!reason || ic.burned) return ic;
+        return { ...ic, burned: true, burnReason: reason };
+      })
+    );
+    if (firstBurnedId) {
+      setSelectedIcId(firstBurnedId);
+    }
+  }, [sim.newlyBurnedIcs, playBurnZap]);
+
+  // Detect which fast clocks are actually wired to save CPU
+  const wiredFastClocks = useMemo(() => {
+    let has10 = false;
+    let has100 = false;
+    let hasAc = false;
+    for (const w of wires) {
+      if (w.from === 'panel:clk10' || w.to === 'panel:clk10') has10 = true;
+      if (w.from === 'panel:clk100' || w.to === 'panel:clk100') has100 = true;
+      if (w.from === 'panel:ac5v' || w.to === 'panel:ac5v') hasAc = true;
+    }
+    return { has10, has100, hasAc };
+  }, [wires]);
+
+  // 1Hz clock generator (always ticks when power is ON and not paused)
+  useEffect(() => {
+    if (!controls.powerOn || clocksPaused) return;
+    const id = window.setInterval(() => {
+      setControls((prev) => ({ ...prev, clock1Hz: !prev.clock1Hz }));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [controls.powerOn, clocksPaused]);
+
+  // 10Hz clock generator (ticks when connected)
+  useEffect(() => {
+    if (!controls.powerOn || clocksPaused || !wiredFastClocks.has10) return;
+    const id = window.setInterval(() => {
+      setControls((prev) => ({ ...prev, clock10Hz: !prev.clock10Hz }));
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [controls.powerOn, clocksPaused, wiredFastClocks.has10]);
+
+  // 100Hz / AC5V fast clock generator (ticks smoothly at 20ms when connected)
+  useEffect(() => {
+    if (!controls.powerOn || clocksPaused || (!wiredFastClocks.has100 && !wiredFastClocks.hasAc)) return;
+    const id = window.setInterval(() => {
+      setControls((prev) => ({
+        ...prev,
+        clock100Hz: wiredFastClocks.has100 ? !prev.clock100Hz : prev.clock100Hz,
+        ac5v: wiredFastClocks.hasAc ? !prev.ac5v : prev.ac5v,
+      }));
+    }, 20);
+    return () => window.clearInterval(id);
+  }, [controls.powerOn, clocksPaused, wiredFastClocks.has100, wiredFastClocks.hasAc]);
+
+  // Web Audio API Piezo Buzzer
+  useEffect(() => {
+    const shouldBeep = soundEnabled && controls.powerOn && sim.buzzerActive;
+    if (shouldBeep) {
+      try {
+        if (!audioCtxRef.current) {
+          audioCtxRef.current = new AudioContext();
+        }
+        const ctx = audioCtxRef.current;
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        if (!oscRef.current) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'square';
+          osc.frequency.value = 1800;
+          gain.gain.value = 0.04;
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          oscRef.current = osc;
+        }
+      } catch {
+        // ignore audio blocked
+      }
+    } else if (oscRef.current) {
+      try {
+        oscRef.current.stop();
+        oscRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      oscRef.current = null;
+    }
+    return () => {
+      // cleanup on unmount only handled separately
+    };
+  }, [soundEnabled, controls.powerOn, sim.buzzerActive]);
+
+  useEffect(() => {
+    return () => {
+      if (oscRef.current) {
+        try {
+          oscRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (audioCtxRef.current) {
+        audioCtxRef.current.close().catch(() => {});
+      }
+    };
+  }, []);
+
+  const pushHistory = useCallback(() => {
+    setHistory((h) => [...h.slice(-29), { ics, wires }]);
+  }, [ics, wires]);
+
+  const handleUndo = useCallback(() => {
+    setHistory((h) => {
+      if (h.length === 0) return h;
+      const last = h[h.length - 1];
+      setIcs(last.ics);
+      setWires(last.wires);
+      return h.slice(0, -1);
+    });
+  }, []);
+
+  const handleAddWire = useCallback(
+    (from: string, to: string) => {
+      pushHistory();
+      setWires((prev) => [
+        ...prev,
+        {
+          id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          from,
+          to,
+          color: activeWireColor,
+        },
+      ]);
+    },
+    [activeWireColor, pushHistory]
+  );
+
+  const handleDeleteWire = useCallback(
+    (id: string) => {
+      pushHistory();
+      setWires((prev) => prev.filter((w) => w.id !== id));
+      setSelectedWireId((cur) => (cur === id ? null : cur));
+    },
+    [pushHistory]
+  );
+
+  const handlePlaceIc = useCallback(
+    (board: 0 | 1 | 2, startCol: number, type: IcType) => {
+      pushHistory();
+      const newIc: PlacedIc = {
+        id: `ic-${type}-${Date.now().toString(36)}`,
+        type,
+        board,
+        startCol,
+      };
+      setIcs((prev) => [...prev, newIc]);
+      setMode('wire');
+      setPlacingIcType(null);
+      setSelectedIcId(newIc.id);
+    },
+    [pushHistory]
+  );
+
+  const handleDeleteIc = useCallback(
+    (id: string) => {
+      pushHistory();
+      setIcs((prev) => prev.filter((ic) => ic.id !== id));
+      setSelectedIcId((cur) => (cur === id ? null : cur));
+    },
+    [pushHistory]
+  );
+
+  const handleReplaceIc = useCallback(
+    (id: string) => {
+      pushHistory();
+      ffStateRef.current.delete(id);
+      setIcs((prev) =>
+        prev.map((ic) =>
+          ic.id === id ? { ...ic, burned: false, burnReason: undefined } : ic
+        )
+      );
+    },
+    [pushHistory]
+  );
+
+  const handleReplaceAllBurned = useCallback(() => {
+    pushHistory();
+    setIcs((prev) =>
+      prev.map((ic) => {
+        if (!ic.burned) return ic;
+        ffStateRef.current.delete(ic.id);
+        return { ...ic, burned: false, burnReason: undefined };
+      })
+    );
+  }, [pushHistory]);
+
+  const handleAutoPowerIc = useCallback(
+    (ic: PlacedIc) => {
+      const pwr = sim.icPowered.get(ic.id);
+      const newWires: Wire[] = [];
+      const topRailIdx = ic.board; // Board 0->Rail 0, Board 1->Rail 1, Board 2->Rail 2
+      const botRailIdx = ic.board === 0 ? 1 : 2; // Board 0->Rail 1, Board 1->Rail 2, Board 2->Rail 2
+
+      if (!pwr?.vccOk) {
+        const vccCol = nearestRailCol(ic.startCol);
+        newWires.push({
+          id: `auto-vcc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          from: `bb:${ic.board}:a:${ic.startCol}`,
+          to: `rail:${topRailIdx}:vcc:${vccCol}`,
+          color: '#ef4444',
+        });
+      }
+      if (!pwr?.gndOk) {
+        const gndCol = nearestRailCol(ic.startCol + 6);
+        const holeRow = ic.board === 2 ? 'f' : 'j';
+        newWires.push({
+          id: `auto-gnd-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          from: `bb:${ic.board}:${holeRow}:${ic.startCol + 6}`,
+          to: `rail:${botRailIdx}:gnd:${gndCol}`,
+          color: '#1e293b',
+        });
+      }
+
+      if (newWires.length > 0) {
+        pushHistory();
+        setWires((prev) => [...prev, ...newWires]);
+      }
+    },
+    [pushHistory, sim.icPowered]
+  );
+
+  const handleLoadPreset = (presetId: string) => {
+    const preset = CIRCUIT_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    pushHistory();
+    ffStateRef.current = new Map();
+    setIcs(preset.ics);
+    setWires(preset.wires);
+    setActivePresetId(preset.id);
+    setSelectedIcId(null);
+    setSelectedWireId(null);
+    setMode('wire');
+    setPlacingIcType(null);
+    if (preset.switches) {
+      setControls((prev) => ({
+        ...prev,
+        powerOn: true,
+        switches: [...preset.switches!] as [boolean, boolean, boolean, boolean, boolean],
+      }));
+    }
+  };
+
+  const handleExportJson = () => {
+    const payload = JSON.stringify({ name: 'Circuito ED-1000B', ics, wires }, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'circuito-ed1000b.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        if (Array.isArray(parsed.ics) && Array.isArray(parsed.wires)) {
+          pushHistory();
+          ffStateRef.current = new Map();
+          setIcs(parsed.ics);
+          setWires(parsed.wires);
+          setActivePresetId('custom');
+        }
+      } catch {
+        alert('Arquivo JSON inválido.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  // Keyboard shortcuts (1..5 switches, Space pulser, Delete selected, Ctrl+Z undo, W/E tools, Esc cancel)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+
+      if (e.key >= '1' && e.key <= '5') {
+        const idx = Number(e.key) - 1;
+        setControls((prev) => {
+          const next = [...prev.switches] as [boolean, boolean, boolean, boolean, boolean];
+          next[idx] = !next[idx];
+          return { ...prev, switches: next };
+        });
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        setControls((prev) => (prev.pulserPressed ? prev : { ...prev, pulserPressed: true }));
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedWireId) handleDeleteWire(selectedWireId);
+        else if (selectedIcId) handleDeleteIc(selectedIcId);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        handleUndo();
+      } else if (e.key === 'Escape') {
+        setMode('wire');
+        setPlacingIcType(null);
+        setSelectedIcId(null);
+        setSelectedWireId(null);
+        setDatasheetIc(null);
+        setShowSchematicModal(false);
+      } else if (e.key.toLowerCase() === 'w') {
+        setMode('wire');
+        setPlacingIcType(null);
+      } else if (e.key.toLowerCase() === 'e') {
+        setMode('erase');
+        setPlacingIcType(null);
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setControls((prev) => ({ ...prev, pulserPressed: false }));
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [selectedIcId, selectedWireId, handleDeleteIc, handleDeleteWire, handleUndo]);
+
+  const selectedIc = useMemo(
+    () => ics.find((i) => i.id === selectedIcId) ?? null,
+    [ics, selectedIcId]
+  );
+
+  const burnedIcs = useMemo(() => ics.filter((i) => i.burned), [ics]);
+
+  // Hovered probe logic state
+  const hoveredLogicLevel: LogicLevel | null = useMemo(() => {
+    if (!hoverInfo.nodeId) return null;
+    const grp = getElectricalGroup(hoverInfo.nodeId);
+    const root = sim.holeGroupMap.get(grp);
+    if (!root) return 'Z';
+    return sim.nodeStates.get(root) ?? 'Z';
+  }, [hoverInfo.nodeId, sim]);
+
+  const currentPresetObj = CIRCUIT_PRESETS.find((p) => p.id === activePresetId);
+
+  return (
+    <div className="app-shell">
+      {/* ==================== TOP TOOLBAR ==================== */}
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-dot" />
+          <div>
+            <h1>ED-1000B Logic Lab</h1>
+            <span>Simulador Interativo de Circuitos Digitais</span>
+          </div>
+        </div>
+
+        {/* Presets Selector */}
+        <div className="toolbar-group">
+          <FolderOpen size={15} className="muted-icon" />
+          <select
+            className="preset-select"
+            value={activePresetId}
+            onChange={(e) => handleLoadPreset(e.target.value)}
+            title="Carregar montagem pronta"
+          >
+            {CIRCUIT_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+            {activePresetId === 'custom' && <option value="custom">Circuito Importado</option>}
+          </select>
+        </div>
+
+        {/* Tool Buttons & Wire Color Palette */}
+        <div className="toolbar-group">
+          <button
+            className={`tool-btn ${mode === 'wire' ? 'active' : ''}`}
+            onClick={() => {
+              setMode('wire');
+              setPlacingIcType(null);
+            }}
+            title="Modo Fio Jumper (Tecla W) — Clique em dois pontos para conectar"
+          >
+            <Cable size={15} />
+            <span>Fio</span>
+          </button>
+
+          <div className="color-palette" title="Cor do fio jumper">
+            {WIRE_COLORS.map((wc) => (
+              <button
+                key={wc.color}
+                className={`color-swatch ${activeWireColor === wc.color ? 'selected' : ''}`}
+                style={{ backgroundColor: wc.color }}
+                title={wc.name}
+                onClick={() => {
+                  setActiveWireColor(wc.color);
+                  setMode('wire');
+                  setPlacingIcType(null);
+                }}
+              />
+            ))}
+          </div>
+
+          <button
+            className={`tool-btn danger-hover ${mode === 'erase' ? 'active-danger' : ''}`}
+            onClick={() => {
+              setMode('erase');
+              setPlacingIcType(null);
+            }}
+            title="Modo Borracha (Tecla E) — Clique em fios ou CIs para remover"
+          >
+            <Eraser size={15} />
+            <span>Remover</span>
+          </button>
+
+          <button
+            className="tool-btn"
+            onClick={handleUndo}
+            disabled={history.length === 0}
+            title="Desfazer (Ctrl+Z)"
+          >
+            <Undo2 size={15} />
+          </button>
+        </div>
+
+        {/* Visual Helpers & Utilities */}
+        <div className="toolbar-group">
+          <button
+            className={`tool-btn ${showPinouts ? 'active-subtle' : ''}`}
+            onClick={() => setShowPinouts((v) => !v)}
+            title="Exibir nomes dos pinos diretamente nos CIs"
+          >
+            <Cpu size={15} />
+            <span>Pinagem</span>
+          </button>
+
+          <button
+            className={`tool-btn ${showLiveSignals ? 'active-subtle' : ''}`}
+            onClick={() => setShowLiveSignals((v) => !v)}
+            title="Destacar trilhas energizadas (Vermelho = HI / Azul = LO)"
+          >
+            <Eye size={15} />
+            <span>Sinais</span>
+          </button>
+
+          <button
+            className={`tool-btn ${clocksPaused ? 'active-warn' : ''}`}
+            onClick={() => setClocksPaused((v) => !v)}
+            title={clocksPaused ? 'Retomar gerador de clock (1Hz / 10Hz / 100Hz)' : 'Pausar clock'}
+          >
+            {clocksPaused ? <Play size={15} /> : <Pause size={15} />}
+          </button>
+
+          <button
+            className="tool-btn"
+            onClick={() => setSoundEnabled((v) => !v)}
+            title={soundEnabled ? 'Silenciar buzzer' : 'Ativar som do buzzer'}
+          >
+            {soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+          </button>
+
+          <button
+            className="tool-btn schematic-cta"
+            onClick={() => setShowSchematicModal(true)}
+            title="Gerar Esquemático Lógico (PNG/SVG) e Tabela Verdade do circuito montado"
+          >
+            <GitBranch size={15} />
+            <span>Esquemático & Tabela</span>
+          </button>
+
+          <button
+            className="tool-btn primary-outline"
+            onClick={() => setDatasheetIc('7400')}
+            title="Abrir Datasheet e Tabelas Verdade dos 6 CIs do Lab"
+          >
+            <BookOpen size={15} />
+            <span>Datasheets</span>
+          </button>
+
+          <button className="tool-btn" onClick={handleExportJson} title="Salvar circuito em arquivo JSON">
+            <Download size={15} />
+          </button>
+          <button className="tool-btn" onClick={() => fileInputRef.current?.click()} title="Carregar circuito JSON">
+            <Upload size={15} />
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json"
+            style={{ display: 'none' }}
+            onChange={handleImportJson}
+          />
+        </div>
+      </header>
+
+      {/* ==================== IC TRAY (THE 6 WALL ICs) ==================== */}
+      <section className="ic-tray-bar">
+        <div className="tray-label">
+          <span>CIs DO LAB:</span>
+          <small>Clique para encaixar na protoboard</small>
+        </div>
+
+        <div className="ic-chips-row">
+          {IC_LIST.map((type) => {
+            const def = IC_CATALOG[type];
+            const isPlacing = mode === 'place-ic' && placingIcType === type;
+            return (
+              <div key={type} className={`ic-pill ${isPlacing ? 'placing' : ''}`}>
+                <button
+                  className="ic-pill-main"
+                  onClick={() => {
+                    if (isPlacing) {
+                      setMode('wire');
+                      setPlacingIcType(null);
+                    } else {
+                      setMode('place-ic');
+                      setPlacingIcType(type);
+                      setSelectedIcId(null);
+                      setSelectedWireId(null);
+                    }
+                  }}
+                >
+                  <span className="ic-dot" style={{ background: def.accentColor }} />
+                  <strong>{type}</strong>
+                  <span className="ic-gate-tag">{def.gateType}</span>
+                </button>
+                <button
+                  className="ic-pill-info"
+                  onClick={() => setDatasheetIc(type)}
+                  title={`Ver pinagem e tabela verdade do ${type}`}
+                >
+                  ?
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* TTL Floating Mode Toggle */}
+        <label className="ttl-toggle" title="Em CIs TTL 74xx reais, pinos de entrada sem fio flutuam em nível ALTO (1)">
+          <input
+            type="checkbox"
+            checked={controls.ttlFloatingHigh}
+            onChange={(e) => setControls((prev) => ({ ...prev, ttlFloatingHigh: e.target.checked }))}
+          />
+          <span>TTL Real (aberto = 1)</span>
+        </label>
+      </section>
+
+      {/* ==================== CONTEXTUAL ALERTS & SELECTION BAR ==================== */}
+      {burnedIcs.length > 0 && (
+        <div className="alert-banner burned">
+          <Flame size={18} />
+          <strong>
+            {burnedIcs.length === 1
+              ? `CI ${burnedIcs[0].type} QUEIMADO!`
+              : `${burnedIcs.length} CIs QUEIMADOS (${burnedIcs.map((i) => i.type).join(', ')})!`}
+          </strong>
+          <span>
+            {burnedIcs[0].burnReason ?? 'O CI sofreu um curto-circuito e parou de funcionar.'}
+          </span>
+          <span className="alert-hint">
+            Corrija o fio em curto antes de trocar o CI (senão o novo queimará também!).
+          </span>
+          <button
+            className="mini-btn replace-btn"
+            onClick={() =>
+              burnedIcs.length === 1
+                ? handleReplaceIc(burnedIcs[0].id)
+                : handleReplaceAllBurned()
+            }
+          >
+            <RefreshCw size={14} />
+            {burnedIcs.length === 1 ? `Trocar CI ${burnedIcs[0].type}` : `Trocar todos (${burnedIcs.length})`}
+          </button>
+        </div>
+      )}
+
+      {sim.overload && (
+        <div className="alert-banner overload">
+          <AlertTriangle size={18} />
+          <strong>DC OVER LOAD!</strong>
+          <span>{sim.overloadReason ?? 'Curto-circuito detectado na bancada!'}</span>
+          <span className="alert-hint">Remova o fio causador do curto (clique direito no fio ou Ctrl+Z).</span>
+        </div>
+      )}
+
+      {mode === 'place-ic' && placingIcType && (
+        <div className="alert-banner info">
+          <Cpu size={16} />
+          <span>
+            Posicione o mouse sobre o vão central de uma das 3 protoboards e clique para encaixar o CI{' '}
+            <strong>{placingIcType} ({IC_CATALOG[placingIcType].gateType})</strong>. (Esc para cancelar)
+          </span>
+        </div>
+      )}
+
+      {selectedIc && (
+        <div className={`selection-bar ${selectedIc.burned ? 'burned-selection' : ''}`}>
+          <div className="sel-info">
+            <span
+              className="ic-dot"
+              style={{ background: selectedIc.burned ? '#ef4444' : IC_CATALOG[selectedIc.type].accentColor }}
+            />
+            <strong>{IC_CATALOG[selectedIc.type].fullName}</strong>
+            {selectedIc.burned ? (
+              <span className="badge burned-badge">
+                🔥 QUEIMADO — {selectedIc.burnReason ?? 'Precisa ser trocado'}
+              </span>
+            ) : (
+              (() => {
+                const pwr = sim.icPowered.get(selectedIc.id);
+                if (!controls.powerOn) return <span className="badge muted">Fonte desligada</span>;
+                if (pwr?.powered) return <span className="badge ok">Alimentado (+5V & GND OK)</span>;
+                return (
+                  <span className="badge warn">
+                    {!pwr?.vccOk && 'Falta +5V (Pino 14) '}
+                    {!pwr?.gndOk && 'Falta GND (Pino 7)'}
+                  </span>
+                );
+              })()
+            )}
+          </div>
+          <div className="sel-actions">
+            {selectedIc.burned ? (
+              <button className="mini-btn replace-btn" onClick={() => handleReplaceIc(selectedIc.id)}>
+                <RefreshCw size={14} /> Trocar CI (Substituir por novo)
+              </button>
+            ) : (
+              !sim.icPowered.get(selectedIc.id)?.powered && (
+                <button className="mini-btn accent" onClick={() => handleAutoPowerIc(selectedIc)}>
+                  <Zap size={14} /> Auto-alimentar (+5V / GND)
+                </button>
+              )
+            )}
+            <button className="mini-btn" onClick={() => setDatasheetIc(selectedIc.type)}>
+              <BookOpen size={14} /> Pinagem
+            </button>
+            <button className="mini-btn danger" onClick={() => handleDeleteIc(selectedIc.id)}>
+              <Trash2 size={14} /> Remover CI
+            </button>
+          </div>
+        </div>
+      )}
+
+      {selectedWireId && (
+        <div className="selection-bar">
+          <div className="sel-info">
+            <Cable size={15} />
+            <span>Fio selecionado</span>
+          </div>
+          <div className="sel-actions">
+            <button className="mini-btn danger" onClick={() => handleDeleteWire(selectedWireId)}>
+              <Trash2 size={14} /> Remover Fio (Del)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MAIN ED-1000B WORKBENCH STAGE ==================== */}
+      <main className="workbench-stage">
+        <div className="unit-frame">
+          <Ed1000bUnit
+            ics={ics}
+            wires={wires}
+            controls={controls}
+            sim={sim}
+            mode={mode}
+            placingIcType={placingIcType}
+            activeWireColor={activeWireColor}
+            showPinouts={showPinouts}
+            showLiveSignals={showLiveSignals}
+            selectedIcId={selectedIcId}
+            selectedWireId={selectedWireId}
+            onAddWire={handleAddWire}
+            onDeleteWire={handleDeleteWire}
+            onSelectWire={setSelectedWireId}
+            onPlaceIc={handlePlaceIc}
+            onDeleteIc={handleDeleteIc}
+            onSelectIc={setSelectedIcId}
+            onTogglePower={() =>
+              setControls((prev) => ({ ...prev, powerOn: !prev.powerOn }))
+            }
+            onToggleSwitch={(idx) =>
+              setControls((prev) => {
+                const next = [...prev.switches] as [boolean, boolean, boolean, boolean, boolean];
+                next[idx] = !next[idx];
+                return { ...prev, switches: next };
+              })
+            }
+            onSetPulser={(pressed) =>
+              setControls((prev) => ({ ...prev, pulserPressed: pressed }))
+            }
+            onSetMomentary={(pressed) =>
+              setControls((prev) => ({ ...prev, momentaryPressed: pressed }))
+            }
+            onToggleCommonMode={(side) =>
+              setControls((prev) =>
+                side === 'left'
+                  ? { ...prev, leftCommonMode: prev.leftCommonMode === 'CATHODE' ? 'ANODE' : 'CATHODE' }
+                  : { ...prev, rightCommonMode: prev.rightCommonMode === 'CATHODE' ? 'ANODE' : 'CATHODE' }
+              )
+            }
+            onChangePot={(which, val) =>
+              setControls((prev) =>
+                which === '10k' ? { ...prev, pot10k: val } : { ...prev, pot500k: val }
+              )
+            }
+            onHoverNode={(nodeId, icPin) => setHoverInfo({ nodeId, icPin: icPin ?? null })}
+          />
+        </div>
+      </main>
+
+      {/* ==================== BOTTOM LOGIC PROBE & STATUS BAR ==================== */}
+      <footer className="statusbar">
+        <div className="probe-readout">
+          <Activity size={15} className="probe-icon" />
+          <span className="probe-title">Ponta de Prova:</span>
+          {hoverInfo.nodeId ? (
+            <>
+              <span className="probe-loc">{getNodeFriendlyName(hoverInfo.nodeId)}</span>
+              {hoverInfo.icPin && <span className="probe-pin">{hoverInfo.icPin}</span>}
+              <span className={`probe-badge level-${hoveredLogicLevel ?? 'Z'}`}>
+                {!controls.powerOn
+                  ? 'DESLIGADO'
+                  : hoveredLogicLevel === 'H'
+                    ? 'HI (+5V / 1)'
+                    : hoveredLogicLevel === 'L'
+                      ? 'LO (0V / 0)'
+                      : hoveredLogicLevel === 'X'
+                        ? 'CURTO / CONFLITO!'
+                        : controls.ttlFloatingHigh
+                          ? 'FLUTUANTE (Z)'
+                          : 'FLUTUANTE (Z)'}
+              </span>
+            </>
+          ) : (
+            <span className="probe-hint">
+              {currentPresetObj ? currentPresetObj.description : 'Passe o mouse sobre qualquer furo ou borne para medir o sinal lógico.'}
+            </span>
+          )}
+        </div>
+
+        <div className="shortcuts-hint">
+          <span><kbd>1</kbd>–<kbd>5</kbd> Chaves</span>
+          <span><kbd>Espaço</kbd> Pulser</span>
+          <span><kbd>Click Dir.</kbd> Apagar fio</span>
+          <span><kbd>Ctrl+Z</kbd> Desfazer</span>
+        </div>
+      </footer>
+
+      {/* ==================== DATASHEET MODAL ==================== */}
+      {datasheetIc && (
+        <DatasheetModal
+          initialIc={datasheetIc}
+          onClose={() => setDatasheetIc(null)}
+          onSelectToPlace={(type) => {
+            setMode('place-ic');
+            setPlacingIcType(type);
+          }}
+        />
+      )}
+
+      {/* ==================== SCHEMATIC & TRUTH TABLE MODAL ==================== */}
+      {showSchematicModal && (
+        <SchematicModal
+          ics={ics}
+          wires={wires}
+          controls={controls}
+          onClose={() => setShowSchematicModal(false)}
+        />
+      )}
+    </div>
+  );
+}

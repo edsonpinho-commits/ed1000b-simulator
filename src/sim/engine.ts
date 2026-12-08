@@ -1,0 +1,568 @@
+import { getElectricalGroup, getIcPinHoleId, PANEL_JACKS } from './boardLayout';
+import { IC_CATALOG } from './icCatalog';
+import {
+  CommonMode,
+  FlipFlopInternalState,
+  LabControlsState,
+  LogicLevel,
+  PlacedIc,
+  SimulationResult,
+  Wire,
+} from './types';
+
+class UnionFind {
+  private parent = new Map<string, string>();
+
+  find(x: string): string {
+    let root = x;
+    while (this.parent.has(root) && this.parent.get(root) !== root) {
+      root = this.parent.get(root)!;
+    }
+    let curr = x;
+    while (this.parent.has(curr) && this.parent.get(curr) !== root) {
+      const next = this.parent.get(curr)!;
+      this.parent.set(curr, root);
+      curr = next;
+    }
+    if (!this.parent.has(x)) {
+      this.parent.set(x, root);
+    }
+    return root;
+  }
+
+  union(a: string, b: string) {
+    const ra = this.find(a);
+    const rb = this.find(b);
+    if (ra !== rb) {
+      this.parent.set(rb, ra);
+    }
+  }
+}
+
+function defaultFfState(): FlipFlopInternalState {
+  return { q1: 0, q1Bar: 1, prevClk1: 0, q2: 0, q2Bar: 1, prevClk2: 0 };
+}
+
+function evalLedGroup(
+  levels: [LogicLevel, LogicLevel, LogicLevel, LogicLevel], // [D, C, B, A]
+  mode: CommonMode,
+  powerOn: boolean
+): { leds: [boolean, boolean, boolean, boolean]; hex: string } {
+  if (!powerOn) {
+    return { leds: [false, false, false, false], hex: '' };
+  }
+  const leds: [boolean, boolean, boolean, boolean] = [false, false, false, false];
+  let value = 0;
+  let anyConnected = false;
+
+  for (let i = 0; i < 4; i++) {
+    const lv = levels[i];
+    if (lv !== 'Z') anyConnected = true;
+    // In CATHODE mode: HIGH (1) turns LED ON. In ANODE mode: LOW (0) turns LED ON.
+    const isLit = mode === 'CATHODE' ? lv === 'H' : lv === 'L';
+    leds[i] = isLit;
+    if (isLit) {
+      value |= 1 << (3 - i); // i=0 -> D (8), i=1 -> C (4), i=2 -> B (2), i=3 -> A (1)
+    }
+  }
+
+  const hexChars = '0123456789ABCDEF';
+  return {
+    leds,
+    hex: anyConnected ? hexChars[value] : '0',
+  };
+}
+
+export function simulateCircuit(
+  ics: PlacedIc[],
+  wires: Wire[],
+  controls: LabControlsState,
+  prevFfStates: Map<string, FlipFlopInternalState>
+): SimulationResult {
+  const uf = new UnionFind();
+
+  // Register all panel jacks
+  for (const jack of PANEL_JACKS) {
+    uf.find(jack.id);
+  }
+
+  // Register all wires
+  for (const w of wires) {
+    const gFrom = getElectricalGroup(w.from);
+    const gTo = getElectricalGroup(w.to);
+    uf.union(gFrom, gTo);
+  }
+
+  // Momentary SPST button bridges pb1_a and pb1_b when pressed
+  if (controls.momentaryPressed) {
+    uf.union('panel:pb1_a', 'panel:pb1_b');
+  }
+
+  // Collect all strips referenced by ICs so we know their root nets
+  const icPinRoots = new Map<string, string[]>(); // ic.id -> array of 15 entries (index 1..14)
+  for (const ic of ics) {
+    const roots: string[] = [''];
+    for (let pin = 1; pin <= 14; pin++) {
+      const holeId = getIcPinHoleId(ic.board, ic.startCol, pin);
+      const grp = getElectricalGroup(holeId);
+      roots.push(uf.find(grp));
+    }
+    icPinRoots.set(ic.id, roots);
+  }
+
+  // Build holeGroupMap for all known strips & jacks
+  const holeGroupMap = new Map<string, string>();
+  const allKnownGroups = new Set<string>();
+  for (const jack of PANEL_JACKS) {
+    const r = uf.find(jack.id);
+    holeGroupMap.set(jack.id, r);
+    allKnownGroups.add(r);
+  }
+  for (const w of wires) {
+    const gFrom = getElectricalGroup(w.from);
+    const gTo = getElectricalGroup(w.to);
+    const r = uf.find(gFrom);
+    holeGroupMap.set(gFrom, r);
+    holeGroupMap.set(gTo, r);
+    allKnownGroups.add(r);
+  }
+  for (const ic of ics) {
+    for (let pin = 1; pin <= 14; pin++) {
+      const holeId = getIcPinHoleId(ic.board, ic.startCol, pin);
+      const grp = getElectricalGroup(holeId);
+      const r = uf.find(grp);
+      holeGroupMap.set(grp, r);
+      allKnownGroups.add(r);
+    }
+  }
+
+  // If power is OFF, everything is inactive
+  if (!controls.powerOn) {
+    const emptyStates = new Map<string, LogicLevel>();
+    for (const r of allKnownGroups) emptyStates.set(r, 'Z');
+    const icPowered = new Map<string, { powered: boolean; vccOk: boolean; gndOk: boolean }>();
+    for (const ic of ics) icPowered.set(ic.id, { powered: false, vccOk: false, gndOk: false });
+    return {
+      nodeStates: emptyStates,
+      holeGroupMap,
+      icPowered,
+      newlyBurnedIcs: new Map(),
+      overload: false,
+      overloadReason: null,
+      leftLeds: [false, false, false, false],
+      rightLeds: [false, false, false, false],
+      leftHex: '',
+      rightHex: '',
+      buzzerActive: false,
+      voltmeterV: 0,
+      ammeterA: 0,
+      nextFlipFlopStates: new Map(),
+    };
+  }
+
+  // Fixed panel drivers
+  const fixedDrivers: Array<{ root: string; level: 'H' | 'L'; label: string }> = [
+    { root: uf.find('panel:vcc'), level: 'H', label: '+5V' },
+    { root: uf.find('panel:gnd'), level: 'L', label: 'GND' },
+    { root: uf.find('panel:gnd2'), level: 'L', label: 'COM' },
+    { root: uf.find('panel:sw1'), level: controls.switches[0] ? 'H' : 'L', label: 'SW1' },
+    { root: uf.find('panel:sw2'), level: controls.switches[1] ? 'H' : 'L', label: 'SW2' },
+    { root: uf.find('panel:sw3'), level: controls.switches[2] ? 'H' : 'L', label: 'SW3' },
+    { root: uf.find('panel:sw4'), level: controls.switches[3] ? 'H' : 'L', label: 'SW4' },
+    { root: uf.find('panel:sw5'), level: controls.switches[4] ? 'H' : 'L', label: 'SW5' },
+    { root: uf.find('panel:pulser_pos'), level: controls.pulserPressed ? 'H' : 'L', label: 'PUL+' },
+    { root: uf.find('panel:pulser_neg'), level: controls.pulserPressed ? 'L' : 'H', label: 'PUL-' },
+    { root: uf.find('panel:clk1'), level: controls.clock1Hz ? 'H' : 'L', label: '1Hz' },
+    { root: uf.find('panel:clk10'), level: controls.clock10Hz ? 'H' : 'L', label: '10Hz' },
+    { root: uf.find('panel:clk100'), level: controls.clock100Hz ? 'H' : 'L', label: '100Hz' },
+    { root: uf.find('panel:ac5v'), level: controls.ac5v ? 'H' : 'L', label: 'AC5V' },
+  ];
+
+  // Check for direct shorts among fixed drivers
+  const baseStates = new Map<string, LogicLevel>();
+  const baseDriverLabels = new Map<string, { level: 'H' | 'L'; label: string }>();
+  let overload = false;
+  let overloadReason: string | null = null;
+
+  for (const drv of fixedDrivers) {
+    const existing = baseDriverLabels.get(drv.root);
+    if (existing && existing.level !== drv.level) {
+      overload = true;
+      overloadReason = `Curto-circuito entre ${existing.label} (${existing.level === 'H' ? '+5V' : '0V'}) e ${drv.label} (${drv.level === 'H' ? '+5V' : '0V'})!`;
+      baseStates.set(drv.root, 'X');
+    } else if (!existing) {
+      baseDriverLabels.set(drv.root, { level: drv.level, label: drv.label });
+      baseStates.set(drv.root, drv.level);
+    }
+  }
+
+  // Potentiometer wiper logic (if ends are driven to H and L, wiper follows knob threshold)
+  const evalPot = (aId: string, wId: string, bId: string, pos: number) => {
+    const aLv = baseStates.get(uf.find(aId)) ?? 'Z';
+    const bLv = baseStates.get(uf.find(bId)) ?? 'Z';
+    const wRoot = uf.find(wId);
+    if (baseStates.has(wRoot)) return;
+    if ((aLv === 'H' && bLv === 'L') || (aLv === 'L' && bLv === 'H')) {
+      const highAtA = aLv === 'H';
+      const v = highAtA ? (1 - pos) * 5 : pos * 5;
+      baseStates.set(wRoot, v >= 2.5 ? 'H' : 'L');
+    }
+  };
+  evalPot('panel:pot10k_1', 'panel:pot10k_w', 'panel:pot10k_2', controls.pot10k);
+  evalPot('panel:pot500k_1', 'panel:pot500k_w', 'panel:pot500k_2', controls.pot500k);
+
+  // Determine which ICs are properly powered (Pin 14 = H, Pin 7 = L) and detect reversed polarity burn
+  const icPowered = new Map<string, { powered: boolean; vccOk: boolean; gndOk: boolean }>();
+  const newlyBurnedIcs = new Map<string, string>();
+
+  for (const ic of ics) {
+    if (ic.burned) {
+      icPowered.set(ic.id, { powered: false, vccOk: false, gndOk: false });
+      continue;
+    }
+    const roots = icPinRoots.get(ic.id)!;
+    const vccLv = baseStates.get(roots[14]) ?? 'Z';
+    const gndLv = baseStates.get(roots[7]) ?? 'Z';
+
+    // Reversed polarity: GND (0V) on Pin 14 (VCC) AND +5V on Pin 7 (GND) -> instant burn!
+    if (vccLv === 'L' && gndLv === 'H') {
+      newlyBurnedIcs.set(
+        ic.id,
+        'Alimentação invertida (+5V no Pino 7 GND e 0V no Pino 14 VCC)!'
+      );
+      icPowered.set(ic.id, { powered: false, vccOk: false, gndOk: false });
+      if (!overload) {
+        overload = true;
+        overloadReason = `CI ${ic.type} queimado por alimentação invertida!`;
+      }
+      continue;
+    }
+
+    const vccOk = vccLv === 'H';
+    const gndOk = gndLv === 'L';
+    icPowered.set(ic.id, { powered: !overload && vccOk && gndOk, vccOk, gndOk });
+  }
+
+  // Prepare flip-flop states (track which ICs are newly initialized so power-on never causes a phantom clock edge)
+  const workingFf = new Map<string, FlipFlopInternalState>();
+  const newlyInitializedFf = new Set<string>();
+  for (const ic of ics) {
+    if (ic.type === '7474') {
+      const prev = prevFfStates.get(ic.id);
+      if (prev) {
+        workingFf.set(ic.id, { ...prev });
+      } else {
+        workingFf.set(ic.id, defaultFfState());
+        newlyInitializedFf.add(ic.id);
+      }
+    }
+  }
+
+  // Helper to read logic bit from a net
+  const readBit = (states: Map<string, LogicLevel>, root: string): 0 | 1 => {
+    const lv = states.get(root) ?? 'Z';
+    if (lv === 'H') return 1;
+    if (lv === 'L') return 0;
+    if (lv === 'Z') return controls.ttlFloatingHigh ? 1 : 0;
+    return 0;
+  };
+
+  // Combinational convergence function given current FF outputs
+  const runCombinationalPass = (ffStates: Map<string, FlipFlopInternalState>): Map<string, LogicLevel> => {
+    let current = new Map<string, LogicLevel>(baseStates);
+
+    for (let iter = 0; iter < 12; iter++) {
+      const next = new Map<string, LogicLevel>(baseStates);
+      const outputDrivers = new Map<string, LogicLevel>();
+
+      const drive = (root: string, bit: 0 | 1) => {
+        const lv: LogicLevel = bit ? 'H' : 'L';
+        const fixed = baseStates.get(root);
+        if (fixed && fixed !== 'Z' && fixed !== lv) {
+          // Output driving against a fixed rail/switch
+          outputDrivers.set(root, 'X');
+          return;
+        }
+        const prev = outputDrivers.get(root);
+        if (prev && prev !== lv) {
+          outputDrivers.set(root, 'X');
+        } else {
+          outputDrivers.set(root, lv);
+        }
+      };
+
+      for (const ic of ics) {
+        const pwr = icPowered.get(ic.id);
+        if (!pwr?.powered) continue;
+        const r = icPinRoots.get(ic.id)!;
+
+        if (ic.type === '7400' || ic.type === '7408' || ic.type === '7432' || ic.type === '7486') {
+          const gates: Array<[number, number, number]> = [
+            [1, 2, 3],
+            [4, 5, 6],
+            [9, 10, 8],
+            [12, 13, 11],
+          ];
+          for (const [pA, pB, pY] of gates) {
+            const a = readBit(current, r[pA]);
+            const b = readBit(current, r[pB]);
+            let y: 0 | 1 = 0;
+            if (ic.type === '7400') y = a & b ? 0 : 1;
+            else if (ic.type === '7408') y = (a & b) as 0 | 1;
+            else if (ic.type === '7432') y = (a | b) as 0 | 1;
+            else if (ic.type === '7486') y = (a ^ b) as 0 | 1;
+            drive(r[pY], y);
+          }
+        } else if (ic.type === '7404') {
+          const invs: Array<[number, number]> = [
+            [1, 2],
+            [3, 4],
+            [5, 6],
+            [9, 8],
+            [11, 10],
+            [13, 12],
+          ];
+          for (const [pA, pY] of invs) {
+            const a = readBit(current, r[pA]);
+            drive(r[pY], a ? 0 : 1);
+          }
+        } else if (ic.type === '7474') {
+          const st = ffStates.get(ic.id);
+          if (st) {
+            drive(r[5], st.q1);
+            drive(r[6], st.q1Bar);
+            drive(r[9], st.q2);
+            drive(r[8], st.q2Bar);
+          }
+        }
+      }
+
+      for (const [root, lv] of outputDrivers) {
+        next.set(root, lv);
+      }
+
+      // Check convergence
+      let changed = false;
+      if (next.size !== current.size) {
+        changed = true;
+      } else {
+        for (const [k, v] of next) {
+          if (current.get(k) !== v) {
+            changed = true;
+            break;
+          }
+        }
+      }
+      current = next;
+      if (!changed) break;
+    }
+
+    return current;
+  };
+
+  // Phase 1: Settle combinational logic with previous FF outputs
+  let nodeStates = overload ? new Map(baseStates) : runCombinationalPass(workingFf);
+
+  // Sync initial clock levels on newly powered 7474 chips to avoid phantom rising edge on boot
+  if (!overload && newlyInitializedFf.size > 0) {
+    for (const ic of ics) {
+      if (ic.type !== '7474' || !newlyInitializedFf.has(ic.id)) continue;
+      const r = icPinRoots.get(ic.id)!;
+      const st = workingFf.get(ic.id)!;
+      st.prevClk1 = readBit(nodeStates, r[3]);
+      st.prevClk2 = readBit(nodeStates, r[11]);
+    }
+  }
+
+  // Phase 2: Evaluate 7474 Flip-Flops (supports ripple-chained flip-flops up to 4 stages)
+  if (!overload) {
+    const ff1Latched = new Set<string>();
+    const ff2Latched = new Set<string>();
+
+    for (let pass = 0; pass < 4; pass++) {
+      let anyFfChanged = false;
+
+      for (const ic of ics) {
+        if (ic.type !== '7474') continue;
+        const pwr = icPowered.get(ic.id);
+        if (!pwr?.powered) continue;
+
+        const r = icPinRoots.get(ic.id)!;
+        const st = workingFf.get(ic.id)!;
+
+        // Flip-Flop 1: 1=CLR̅, 2=D, 3=CLK, 4=PRE̅, 5=Q, 6=Q̅
+        const clr1 = readBit(nodeStates, r[1]);
+        const d1 = readBit(nodeStates, r[2]);
+        const clk1 = readBit(nodeStates, r[3]);
+        const pre1 = readBit(nodeStates, r[4]);
+
+        let nq1 = st.q1;
+        let nq1Bar = st.q1Bar;
+        if (pre1 === 0 && clr1 === 0) {
+          nq1 = 1;
+          nq1Bar = 1;
+        } else if (pre1 === 0) {
+          nq1 = 1;
+          nq1Bar = 0;
+        } else if (clr1 === 0) {
+          nq1 = 0;
+          nq1Bar = 1;
+        } else if (!ff1Latched.has(ic.id) && st.prevClk1 === 0 && clk1 === 1) {
+          nq1 = d1;
+          nq1Bar = d1 ? 0 : 1;
+          ff1Latched.add(ic.id);
+        }
+
+        // Flip-Flop 2: 13=CLR̅, 12=D, 11=CLK, 10=PRE̅, 9=Q, 8=Q̅
+        const clr2 = readBit(nodeStates, r[13]);
+        const d2 = readBit(nodeStates, r[12]);
+        const clk2 = readBit(nodeStates, r[11]);
+        const pre2 = readBit(nodeStates, r[10]);
+
+        let nq2 = st.q2;
+        let nq2Bar = st.q2Bar;
+        if (pre2 === 0 && clr2 === 0) {
+          nq2 = 1;
+          nq2Bar = 1;
+        } else if (pre2 === 0) {
+          nq2 = 1;
+          nq2Bar = 0;
+        } else if (clr2 === 0) {
+          nq2 = 0;
+          nq2Bar = 1;
+        } else if (!ff2Latched.has(ic.id) && st.prevClk2 === 0 && clk2 === 1) {
+          nq2 = d2;
+          nq2Bar = d2 ? 0 : 1;
+          ff2Latched.add(ic.id);
+        }
+
+        if (
+          nq1 !== st.q1 ||
+          nq1Bar !== st.q1Bar ||
+          nq2 !== st.q2 ||
+          nq2Bar !== st.q2Bar ||
+          clk1 !== st.prevClk1 ||
+          clk2 !== st.prevClk2
+        ) {
+          st.q1 = nq1;
+          st.q1Bar = nq1Bar;
+          st.prevClk1 = clk1;
+          st.q2 = nq2;
+          st.q2Bar = nq2Bar;
+          st.prevClk2 = clk2;
+          anyFfChanged = true;
+        }
+      }
+
+      if (!anyFfChanged) break;
+      // Phase 3: Re-settle combinational logic with updated FF outputs
+      nodeStates = runCombinationalPass(workingFf);
+    }
+  }
+
+  // Ensure all known groups have an explicit state
+  for (const r of allKnownGroups) {
+    if (!nodeStates.has(r)) {
+      nodeStates.set(r, 'Z');
+    }
+  }
+
+  // Check if any powered IC output pin ended in contention ('X') -> short circuit burns that IC!
+  for (const ic of ics) {
+    if (ic.burned || newlyBurnedIcs.has(ic.id)) continue;
+    const pwr = icPowered.get(ic.id);
+    if (!pwr?.powered) continue;
+    const roots = icPinRoots.get(ic.id)!;
+    const def = IC_CATALOG[ic.type];
+
+    for (const pinDef of def.pins) {
+      if (pinDef.role !== 'output') continue;
+      const root = roots[pinDef.pin];
+      if (nodeStates.get(root) === 'X') {
+        const fixedDrv = baseDriverLabels.get(root);
+        const targetText = fixedDrv
+          ? `${fixedDrv.label} (${fixedDrv.level === 'H' ? '+5V' : '0V'})`
+          : 'outra saída com nível oposto';
+        newlyBurnedIcs.set(
+          ic.id,
+          `Curto na saída Pino ${pinDef.pin} (${pinDef.name}) ligado diretamente em ${targetText}!`
+        );
+        break;
+      }
+    }
+  }
+
+  // Check if any net ended in contention ('X')
+  for (const [, lv] of nodeStates) {
+    if (lv === 'X' && !overload) {
+      overload = true;
+      overloadReason = 'Conflito lógico: saída em curto com sinal de nível oposto!';
+    }
+  }
+
+  const getJackState = (id: string): LogicLevel => nodeStates.get(uf.find(id)) ?? 'Z';
+
+  // Top LEDs & 7-Segment Displays
+  const leftRes = evalLedGroup(
+    [
+      getJackState('panel:led_L_D'),
+      getJackState('panel:led_L_C'),
+      getJackState('panel:led_L_B'),
+      getJackState('panel:led_L_A'),
+    ],
+    controls.leftCommonMode,
+    controls.powerOn && !overload
+  );
+
+  const rightRes = evalLedGroup(
+    [
+      getJackState('panel:led_R_D'),
+      getJackState('panel:led_R_C'),
+      getJackState('panel:led_R_B'),
+      getJackState('panel:led_R_A'),
+    ],
+    controls.rightCommonMode,
+    controls.powerOn && !overload
+  );
+
+  // Buzzer
+  const buzzerActive = !overload && getJackState('panel:buzzer') === 'H';
+
+  // Voltmeter reading (0..15V): measures difference between V+ and V- probe jacks
+  const vmPosLv = getJackState('panel:vm_pos');
+  const vmNegLv = getJackState('panel:vm_neg');
+  let voltmeterV = 0;
+  if (!overload && vmPosLv !== 'Z' && vmNegLv !== 'Z') {
+    const vPos = vmPosLv === 'H' ? 5.0 : 0.0;
+    const vNeg = vmNegLv === 'H' ? 5.0 : 0.0;
+    voltmeterV = Math.max(0, vPos - vNeg);
+  }
+
+  // Ammeter reading (0..1A): realistic quiescent + active current
+  let poweredCount = 0;
+  for (const p of icPowered.values()) {
+    if (p.powered) poweredCount++;
+  }
+  const litLedCount =
+    leftRes.leds.filter(Boolean).length + rightRes.leds.filter(Boolean).length;
+  const ammeterA = overload
+    ? 0.96
+    : Math.min(0.95, 0.04 + poweredCount * 0.018 + litLedCount * 0.015 + (buzzerActive ? 0.035 : 0));
+
+  return {
+    nodeStates,
+    holeGroupMap,
+    icPowered,
+    newlyBurnedIcs,
+    overload,
+    overloadReason,
+    leftLeds: leftRes.leds,
+    rightLeds: rightRes.leds,
+    leftHex: leftRes.hex,
+    rightHex: rightRes.hex,
+    buzzerActive,
+    voltmeterV,
+    ammeterA,
+    nextFlipFlopStates: workingFf,
+  };
+}
