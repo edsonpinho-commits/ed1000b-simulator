@@ -61,6 +61,8 @@ export interface SchematicGraph {
   width: number;
   height: number;
   hasSequential: boolean;
+  hasDff: boolean; // circuit uses a 7474
+  hasGateFeedback: boolean; // gates wired in a loop (latch / oscillator)
   warnings: string[];
 }
 
@@ -80,6 +82,7 @@ export interface TruthTableData {
   rows: TruthTableRow[];
   expressions: string[]; // One boolean expression per output
   isSequential: boolean;
+  sequentialByGates: boolean; // sequential because gates are wired in a loop (not because of a 7474)
 }
 
 class SimpleUF {
@@ -165,6 +168,8 @@ export function extractSchematic(
 
   // Also run simulation to know which ICs are powered
   const sim = simulateCircuit(ics, wires, controls, new Map());
+  // Loop detection needs the ICs powered, so check with power ON even if the bench is off
+  const loopSim = controls.powerOn ? sim : simulateCircuit(ics, wires, { ...controls, powerOn: true }, new Map());
 
   const vccRoot = uf.find('panel:vcc');
   const gndRoot = uf.find('panel:gnd');
@@ -725,8 +730,15 @@ export function extractSchematic(
   const width = Math.max(540, MARGIN_X * 2 + Math.max(1, totalCols) * COL_GAP + 60);
   const height = Math.max(260, maxContentY + 34);
 
-  const hasSequential = activeGates.some((g) => g.kind === 'DFF');
+  const hasDff = activeGates.some((g) => g.kind === 'DFF');
+  const hasGateFeedback = loopSim.hasFeedbackLoop;
+  const hasSequential = hasDff || hasGateFeedback;
   const warnings: string[] = [];
+  if (hasGateFeedback) {
+    warnings.push(
+      'Há realimentação entre portas lógicas (a saída volta para a entrada): o circuito é sequencial (latch) ou oscilador, por isso a tabela verdade combinacional foi desativada.'
+    );
+  }
   if (activeGates.length === 0 && activeOutputs.length === 0) {
     warnings.push(
       'Nenhuma porta lógica conectada a saídas foi detectada. Ligue chaves e portas lógicas aos LEDs do painel (D, C, B, A) para gerar o esquemático completo.'
@@ -744,6 +756,8 @@ export function extractSchematic(
     width,
     height,
     hasSequential,
+    hasDff,
+    hasGateFeedback,
     warnings,
   };
 }
@@ -846,18 +860,14 @@ export function generateTruthTable(
       };
       const sim = simulateCircuit(ics, wires, testCtrl, new Map());
 
+      // Read the logic level of the output net (not whether the LED is lit), so the
+      // table is the same in CATHODE and ANODE modes.
       const outputBits: Array<0 | 1 | 'X'> = outputs.map((o) => {
-        if (sim.overload) return 'X';
-        if (o.id === 'panel:led_L_D') return sim.leftLeds[0] ? 1 : 0;
-        if (o.id === 'panel:led_L_C') return sim.leftLeds[1] ? 1 : 0;
-        if (o.id === 'panel:led_L_B') return sim.leftLeds[2] ? 1 : 0;
-        if (o.id === 'panel:led_L_A') return sim.leftLeds[3] ? 1 : 0;
-        if (o.id === 'panel:led_R_D') return sim.rightLeds[0] ? 1 : 0;
-        if (o.id === 'panel:led_R_C') return sim.rightLeds[1] ? 1 : 0;
-        if (o.id === 'panel:led_R_B') return sim.rightLeds[2] ? 1 : 0;
-        if (o.id === 'panel:led_R_A') return sim.rightLeds[3] ? 1 : 0;
-        if (o.id === 'panel:buzzer') return sim.buzzerActive ? 1 : 0;
-        return 0;
+        if (sim.overload || sim.oscillating) return 'X';
+        const root = sim.holeGroupMap.get(o.id) ?? o.id;
+        const lv = sim.nodeStates.get(root) ?? 'Z';
+        if (lv === 'X') return 'X';
+        return lv === 'H' ? 1 : 0;
       });
 
       const isCurrentState = inputSwitchIndices.every(
@@ -885,5 +895,6 @@ export function generateTruthTable(
     rows,
     expressions,
     isSequential: schematic.hasSequential,
+    sequentialByGates: schematic.hasGateFeedback && !schematic.hasDff,
   };
 }

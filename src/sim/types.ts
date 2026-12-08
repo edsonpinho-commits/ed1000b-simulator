@@ -70,6 +70,9 @@ export interface SimulationResult {
   voltmeterV: number; // 0..15V
   ammeterA: number; // 0..1A
   nextFlipFlopStates: Map<string, FlipFlopInternalState>;
+  nextGateOutputs: Map<string, 0 | 1>; // `${ic.id}:${pin}` -> last gate output (memory for gate latches)
+  oscillating: boolean; // combinational logic never settled (e.g. inverter wired to its own input)
+  hasFeedbackLoop: boolean; // a gate output feeds back to its own input through gates (latch/oscillator)
 }
 
 export interface PinDefinition {

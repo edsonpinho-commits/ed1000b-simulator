@@ -61,7 +61,9 @@ function evalLedGroup(
     // In CATHODE mode: HIGH (1) turns LED ON. In ANODE mode: LOW (0) turns LED ON.
     const isLit = mode === 'CATHODE' ? lv === 'H' : lv === 'L';
     leds[i] = isLit;
-    if (isLit) {
+    // The 7-segment value follows the logic level (HIGH = 1), independent of the
+    // LED common mode, so ANODE mode does not invert the number shown.
+    if (lv === 'H') {
       value |= 1 << (3 - i); // i=0 -> D (8), i=1 -> C (4), i=2 -> B (2), i=3 -> A (1)
     }
   }
@@ -77,7 +79,8 @@ export function simulateCircuit(
   ics: PlacedIc[],
   wires: Wire[],
   controls: LabControlsState,
-  prevFfStates: Map<string, FlipFlopInternalState>
+  prevFfStates: Map<string, FlipFlopInternalState>,
+  prevGateOutputs: Map<string, 0 | 1> = new Map()
 ): SimulationResult {
   const uf = new UnionFind();
 
@@ -157,6 +160,9 @@ export function simulateCircuit(
       voltmeterV: 0,
       ammeterA: 0,
       nextFlipFlopStates: new Map(),
+      nextGateOutputs: new Map(),
+      oscillating: false,
+      hasFeedbackLoop: false,
     };
   }
 
@@ -258,106 +264,172 @@ export function simulateCircuit(
     }
   }
 
-  // Helper to read logic bit from a net
-  const readBit = (states: Map<string, LogicLevel>, root: string): 0 | 1 => {
-    const lv = states.get(root) ?? 'Z';
+  // Helper to read a logic level as the bit a TTL input sees
+  const levelToBit = (lv: LogicLevel): 0 | 1 => {
     if (lv === 'H') return 1;
     if (lv === 'L') return 0;
     if (lv === 'Z') return controls.ttlFloatingHigh ? 1 : 0;
     return 0;
   };
+  const readBit = (states: Map<string, LogicLevel>, root: string): 0 | 1 =>
+    levelToBit(states.get(root) ?? 'Z');
 
-  // Combinational convergence function given current FF outputs
+  // ---------------------------------------------------------------------------
+  // Static list of every combinational gate and flip-flop output of powered ICs.
+  // Each output is identified by a stable key `${ic.id}:${pin}` so that its last
+  // value can be remembered between simulations (needed for latches built with
+  // gates, e.g. an S̅R̅ latch with two NANDs).
+  // ---------------------------------------------------------------------------
+  type GateUnit = { key: string; inputs: string[]; out: string; fn: (bits: Array<0 | 1>) => 0 | 1 };
+  type FfPin = { key: string; icId: string; out: string; field: 'q1' | 'q1Bar' | 'q2' | 'q2Bar' };
+  const gateUnits: GateUnit[] = [];
+  const ffPins: FfPin[] = [];
+  const twoInputFn: Record<string, (b: Array<0 | 1>) => 0 | 1> = {
+    '7400': (b) => (b[0] & b[1] ? 0 : 1),
+    '7408': (b) => (b[0] & b[1]) as 0 | 1,
+    '7432': (b) => (b[0] | b[1]) as 0 | 1,
+    '7486': (b) => (b[0] ^ b[1]) as 0 | 1,
+  };
+  for (const ic of ics) {
+    if (!icPowered.get(ic.id)?.powered) continue;
+    const r = icPinRoots.get(ic.id)!;
+    const fn2 = twoInputFn[ic.type];
+    if (fn2) {
+      const gates: Array<[number, number, number]> = [
+        [1, 2, 3],
+        [4, 5, 6],
+        [9, 10, 8],
+        [12, 13, 11],
+      ];
+      for (const [pA, pB, pY] of gates) {
+        gateUnits.push({ key: `${ic.id}:${pY}`, inputs: [r[pA], r[pB]], out: r[pY], fn: fn2 });
+      }
+    } else if (ic.type === '7404') {
+      const invs: Array<[number, number]> = [
+        [1, 2],
+        [3, 4],
+        [5, 6],
+        [9, 8],
+        [11, 10],
+        [13, 12],
+      ];
+      for (const [pA, pY] of invs) {
+        gateUnits.push({ key: `${ic.id}:${pY}`, inputs: [r[pA]], out: r[pY], fn: (b) => (b[0] ? 0 : 1) });
+      }
+    } else if (ic.type === '7474') {
+      ffPins.push({ key: `${ic.id}:5`, icId: ic.id, out: r[5], field: 'q1' });
+      ffPins.push({ key: `${ic.id}:6`, icId: ic.id, out: r[6], field: 'q1Bar' });
+      ffPins.push({ key: `${ic.id}:9`, icId: ic.id, out: r[9], field: 'q2' });
+      ffPins.push({ key: `${ic.id}:8`, icId: ic.id, out: r[8], field: 'q2Bar' });
+    }
+  }
+
+  // Which output keys drive each net
+  const rootDrivers = new Map<string, string[]>();
+  const addDriver = (root: string, key: string) => {
+    const list = rootDrivers.get(root);
+    if (list) list.push(key);
+    else rootDrivers.set(root, [key]);
+  };
+  for (const g of gateUnits) addDriver(g.out, g.key);
+  for (const f of ffPins) addDriver(f.out, f.key);
+
+  // Resolve the level of a net from the fixed panel drivers + IC outputs on it
+  const netLevel = (root: string, outVals: Map<string, 0 | 1>): LogicLevel => {
+    const fixed = baseStates.get(root);
+    if (fixed === 'X') return 'X';
+    const keys = rootDrivers.get(root);
+    if (!keys) return fixed ?? 'Z';
+    let lv: LogicLevel | undefined = fixed;
+    for (const k of keys) {
+      const v = outVals.get(k);
+      if (v === undefined) continue;
+      const l: LogicLevel = v ? 'H' : 'L';
+      if (lv === undefined) lv = l;
+      else if (lv !== l) return 'X'; // output fighting a rail/switch or another output
+    }
+    return lv ?? 'Z';
+  };
+
+  // Combinational feedback loop detection (gate output reaching its own input
+  // through other gates only). Nets driven by the panel are not part of a loop.
+  const hasFeedbackLoop = (() => {
+    const edges = new Map<string, Set<string>>();
+    for (const g of gateUnits) {
+      if (baseStates.has(g.out)) continue;
+      for (const inp of g.inputs) {
+        if (baseStates.has(inp)) continue;
+        if (!edges.has(inp)) edges.set(inp, new Set());
+        edges.get(inp)!.add(g.out);
+      }
+    }
+    const color = new Map<string, 1 | 2>(); // 1 = visiting, 2 = done
+    const dfs = (n: string): boolean => {
+      color.set(n, 1);
+      for (const m of edges.get(n) ?? []) {
+        const c = color.get(m);
+        if (c === 1) return true;
+        if (c === undefined && dfs(m)) return true;
+      }
+      color.set(n, 2);
+      return false;
+    };
+    for (const n of edges.keys()) {
+      if (!color.has(n) && dfs(n)) return true;
+    }
+    return false;
+  })();
+
+  // Gate memory carried between simulations and between flip-flop passes
+  let gateMem = new Map<string, 0 | 1>(prevGateOutputs);
+  let oscillating = false;
+
+  /**
+   * Settles the combinational logic given the current flip-flop outputs.
+   * Gauss-Seidel style: each gate is evaluated one at a time and its new value is
+   * immediately visible to the next gates. Starting from the previous gate values
+   * keeps latches made of gates in their stored state. If the values never settle
+   * (e.g. an inverter wired to its own input) the circuit is flagged as oscillating.
+   */
   const runCombinationalPass = (ffStates: Map<string, FlipFlopInternalState>): Map<string, LogicLevel> => {
-    let current = new Map<string, LogicLevel>(baseStates);
-
-    for (let iter = 0; iter < 12; iter++) {
-      const next = new Map<string, LogicLevel>(baseStates);
-      const outputDrivers = new Map<string, LogicLevel>();
-
-      const drive = (root: string, bit: 0 | 1) => {
-        const lv: LogicLevel = bit ? 'H' : 'L';
-        const fixed = baseStates.get(root);
-        if (fixed && fixed !== 'Z' && fixed !== lv) {
-          // Output driving against a fixed rail/switch
-          outputDrivers.set(root, 'X');
-          return;
-        }
-        const prev = outputDrivers.get(root);
-        if (prev && prev !== lv) {
-          outputDrivers.set(root, 'X');
-        } else {
-          outputDrivers.set(root, lv);
-        }
-      };
-
-      for (const ic of ics) {
-        const pwr = icPowered.get(ic.id);
-        if (!pwr?.powered) continue;
-        const r = icPinRoots.get(ic.id)!;
-
-        if (ic.type === '7400' || ic.type === '7408' || ic.type === '7432' || ic.type === '7486') {
-          const gates: Array<[number, number, number]> = [
-            [1, 2, 3],
-            [4, 5, 6],
-            [9, 10, 8],
-            [12, 13, 11],
-          ];
-          for (const [pA, pB, pY] of gates) {
-            const a = readBit(current, r[pA]);
-            const b = readBit(current, r[pB]);
-            let y: 0 | 1 = 0;
-            if (ic.type === '7400') y = a & b ? 0 : 1;
-            else if (ic.type === '7408') y = (a & b) as 0 | 1;
-            else if (ic.type === '7432') y = (a | b) as 0 | 1;
-            else if (ic.type === '7486') y = (a ^ b) as 0 | 1;
-            drive(r[pY], y);
-          }
-        } else if (ic.type === '7404') {
-          const invs: Array<[number, number]> = [
-            [1, 2],
-            [3, 4],
-            [5, 6],
-            [9, 8],
-            [11, 10],
-            [13, 12],
-          ];
-          for (const [pA, pY] of invs) {
-            const a = readBit(current, r[pA]);
-            drive(r[pY], a ? 0 : 1);
-          }
-        } else if (ic.type === '7474') {
-          const st = ffStates.get(ic.id);
-          if (st) {
-            drive(r[5], st.q1);
-            drive(r[6], st.q1Bar);
-            drive(r[9], st.q2);
-            drive(r[8], st.q2Bar);
-          }
-        }
-      }
-
-      for (const [root, lv] of outputDrivers) {
-        next.set(root, lv);
-      }
-
-      // Check convergence
-      let changed = false;
-      if (next.size !== current.size) {
-        changed = true;
-      } else {
-        for (const [k, v] of next) {
-          if (current.get(k) !== v) {
-            changed = true;
-            break;
-          }
-        }
-      }
-      current = next;
-      if (!changed) break;
+    const outVals = new Map<string, 0 | 1>();
+    for (const g of gateUnits) {
+      const seeded = gateMem.get(g.key);
+      if (seeded !== undefined) outVals.set(g.key, seeded);
+    }
+    for (const f of ffPins) {
+      const st = ffStates.get(f.icId);
+      if (st) outVals.set(f.key, st[f.field]);
     }
 
-    return current;
+    const maxSweeps = 50 + gateUnits.length * 2;
+    let converged = gateUnits.length === 0;
+    for (let sweep = 0; sweep < maxSweeps && !converged; sweep++) {
+      let changed = false;
+      for (const g of gateUnits) {
+        const bits = g.inputs.map((root) => levelToBit(netLevel(root, outVals)));
+        const y = g.fn(bits);
+        if (outVals.get(g.key) !== y) {
+          outVals.set(g.key, y);
+          changed = true;
+        }
+      }
+      if (!changed) converged = true;
+    }
+    oscillating = !converged;
+
+    const nextMem = new Map<string, 0 | 1>();
+    for (const g of gateUnits) {
+      const v = outVals.get(g.key);
+      if (v !== undefined) nextMem.set(g.key, v);
+    }
+    gateMem = nextMem;
+
+    const states = new Map<string, LogicLevel>(baseStates);
+    for (const root of rootDrivers.keys()) {
+      states.set(root, netLevel(root, outVals));
+    }
+    return states;
   };
 
   // Phase 1: Settle combinational logic with previous FF outputs
@@ -374,12 +446,15 @@ export function simulateCircuit(
     }
   }
 
-  // Phase 2: Evaluate 7474 Flip-Flops (supports ripple-chained flip-flops up to 4 stages)
+  // Phase 2: Evaluate 7474 Flip-Flops (supports ripple chains of any length)
   if (!overload) {
     const ff1Latched = new Set<string>();
     const ff2Latched = new Set<string>();
 
-    for (let pass = 0; pass < 4; pass++) {
+    // Each ripple stage needs one pass: 2 flip-flops per 7474 (+ margin)
+    const ffCount = ics.filter((ic) => ic.type === '7474').length * 2;
+    const maxFfPasses = ffCount + 2;
+    for (let pass = 0; pass < maxFfPasses; pass++) {
       let anyFfChanged = false;
 
       for (const ic of ics) {
@@ -564,5 +639,8 @@ export function simulateCircuit(
     voltmeterV,
     ammeterA,
     nextFlipFlopStates: workingFf,
+    nextGateOutputs: gateMem,
+    oscillating: !overload && oscillating,
+    hasFeedbackLoop,
   };
 }

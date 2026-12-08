@@ -98,7 +98,7 @@ export const PANEL_JACKS: PanelJack[] = [
   { id: 'panel:pot500k_2', label: '500k B', x: 132, y: 486, color: 'black', kind: 'socket', description: 'Potenciômetro 500kΩ — Terminal 2' },
 
   // Left side AC5V & BUZZER
-  { id: 'panel:ac5v', label: 'AC5V', x: 176, y: 542, color: 'yellow', kind: 'socket', description: 'Sinal AC 5V (Onda Quadrada 60Hz)' },
+  { id: 'panel:ac5v', label: 'AC5V', x: 176, y: 542, color: 'yellow', kind: 'socket', description: 'Sinal AC 5V (no simulador: onda quadrada de ~25 Hz, limite do navegador)' },
   { id: 'panel:buzzer', label: 'BUZZER', x: 112, y: 542, color: 'red', kind: 'socket', description: 'Buzzer Sonoro (Ativa em HIGH / +5V)' },
 
   // Right side Voltmeter probe jacks
@@ -113,7 +113,7 @@ export const PANEL_JACKS: PanelJack[] = [
   // Right side Clock outputs
   { id: 'panel:clk1', label: '1Hz', x: 1168, y: 516, color: 'yellow', kind: 'socket', description: 'Gerador de Clock — 1 Hz (1 pulso/seg)' },
   { id: 'panel:clk10', label: '10Hz', x: 1168, y: 562, color: 'yellow', kind: 'socket', description: 'Gerador de Clock — 10 Hz' },
-  { id: 'panel:clk100', label: '100Hz', x: 1168, y: 608, color: 'yellow', kind: 'socket', description: 'Gerador de Clock — 100 Hz' },
+  { id: 'panel:clk100', label: '100Hz', x: 1168, y: 608, color: 'yellow', kind: 'socket', description: 'Gerador de Clock — 100 Hz (no simulador roda a ~25 Hz, limite do navegador)' },
 
   // Top bar: Left 4 LED indicator jacks (D, C, B, A)
   { id: 'panel:led_L_D', label: 'L-D', x: 356, y: 110, color: 'yellow', kind: 'socket', description: 'Display Esquerdo — Bit D (MSB / 8)' },

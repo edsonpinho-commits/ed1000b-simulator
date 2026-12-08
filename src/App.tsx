@@ -168,6 +168,13 @@ export default function App() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const ffStateRef = useRef<Map<string, FlipFlopInternalState>>(new Map());
+  // Last output of every gate (`${ic.id}:${pin}`), so latches built from gates keep their state
+  const gateStateRef = useRef<Map<string, 0 | 1>>(new Map());
+  const forgetIcGateState = (icId: string) => {
+    for (const key of [...gateStateRef.current.keys()]) {
+      if (key.startsWith(`${icId}:`)) gateStateRef.current.delete(key);
+    }
+  };
   const audioCtxRef = useRef<AudioContext | null>(null);
   const oscRef = useRef<OscillatorNode | null>(null);
 
@@ -190,8 +197,9 @@ export default function App() {
 
   // Run synchronous circuit simulation
   const sim = useMemo(() => {
-    const res = simulateCircuit(ics, wires, controls, ffStateRef.current);
+    const res = simulateCircuit(ics, wires, controls, ffStateRef.current, gateStateRef.current);
     ffStateRef.current = res.nextFlipFlopStates;
+    gateStateRef.current = res.nextGateOutputs;
     return res;
   }, [ics, wires, controls]);
 
@@ -407,6 +415,7 @@ export default function App() {
     (id: string) => {
       pushHistory();
       ffStateRef.current.delete(id);
+      forgetIcGateState(id);
       setIcs((prev) =>
         prev.map((ic) =>
           ic.id === id ? { ...ic, burned: false, burnReason: undefined } : ic
@@ -422,6 +431,7 @@ export default function App() {
       prev.map((ic) => {
         if (!ic.burned) return ic;
         ffStateRef.current.delete(ic.id);
+        forgetIcGateState(ic.id);
         return { ...ic, burned: false, burnReason: undefined };
       })
     );
@@ -467,6 +477,7 @@ export default function App() {
     if (!preset) return;
     pushHistory();
     ffStateRef.current = new Map();
+    gateStateRef.current = new Map();
     setIcs(preset.ics);
     setWires(preset.wires);
     setActivePresetId(preset.id);
@@ -504,6 +515,7 @@ export default function App() {
         if (Array.isArray(parsed.ics) && Array.isArray(parsed.wires)) {
           pushHistory();
           ffStateRef.current = new Map();
+          gateStateRef.current = new Map();
           setIcs(parsed.ics);
           setWires(parsed.wires);
           setActivePresetId('custom');
@@ -893,6 +905,17 @@ export default function App() {
             <strong>DC OVER LOAD!</strong>
             <span>{sim.overloadReason ?? 'Curto-circuito detectado na bancada!'}</span>
             <span className="alert-hint">Remova o fio causador do curto (clique direito no fio ou Ctrl+Z).</span>
+          </div>
+        )}
+
+        {sim.oscillating && (
+          <div className="alert-banner info">
+            <AlertTriangle size={15} />
+            <strong>Circuito oscilando!</strong>
+            <span>
+              Há uma realimentação entre portas que nunca estabiliza (ex.: inversor ligado na própria entrada). No CI real
+              isso oscila muito rápido (MHz) e o LED parece aceso pela metade; aqui o nível mostrado é só um instante.
+            </span>
           </div>
         )}
 

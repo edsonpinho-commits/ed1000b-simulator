@@ -27,6 +27,14 @@ npm install
 npm run dev
 ```
 
+## Testes do motor de simulação
+
+```bash
+npm test
+```
+
+Roda `scripts/test-engine.ts`, que monta circuitos sem abrir a interface e confere o resultado: XOR com NANDs, meio somador, contador com 7474, latch S̅R̅ com 2 NANDs (SET / RESET / MANTER), inversor oscilando, tabela verdade em ANODE e CATHODE e um contador ripple de 8 bits.
+
 ## Publicando grátis no GitHub Pages
 
 O projeto já vem configurado com `base: './'` no `vite.config.ts` e workflow pronto em `.github/workflows/deploy.yml`:

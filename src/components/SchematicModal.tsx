@@ -703,7 +703,11 @@ export const SchematicModal: React.FC<SchematicModalProps> = ({
               )}
             </div>
 
-            {truthTable.isSequential ? (
+            {truthTable.isSequential && truthTable.sequentialByGates ? (
+              <p className="tt-note">
+                Este circuito tem <strong>realimentação entre portas</strong> (uma saída volta para a entrada, como num latch S̅R̅ com NANDs ou num oscilador). A saída depende do estado anterior, então não existe uma tabela verdade combinacional — teste os estados (SET, RESET, MANTER) direto na bancada.
+              </p>
+            ) : truthTable.isSequential ? (
               <p className="tt-note">
                 Este circuito contém um <strong>Flip-Flop D (7474)</strong> — circuitos sequenciais dependem do estado anterior e das bordas de clock (não apenas das entradas combinacionais). O esquemático acima mostra o diagrama lógico completo com os laços de realimentação!
               </p>
