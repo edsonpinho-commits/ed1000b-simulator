@@ -144,6 +144,14 @@ export const Ed1000bUnit: React.FC<Ed1000bUnitProps> = ({
   const clientToSvg = (e: React.MouseEvent): { x: number; y: number } | null => {
     const svg = svgRef.current;
     if (!svg) return null;
+    const ctm = svg.getScreenCTM();
+    if (ctm) {
+      const pt = svg.createSVGPoint();
+      pt.x = e.clientX;
+      pt.y = e.clientY;
+      const svgPt = pt.matrixTransform(ctm.inverse());
+      return { x: svgPt.x, y: svgPt.y };
+    }
     const rect = svg.getBoundingClientRect();
     const x = ((e.clientX - rect.left) / rect.width) * CANVAS_WIDTH;
     const y = ((e.clientY - rect.top) / rect.height) * CANVAS_HEIGHT;

@@ -156,8 +156,8 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({ onClose }) => {
   // Compute smart tooltip card position + arrow anchor
   const cardWidth = Math.min(390, vw - 32);
   let cardStyle: React.CSSProperties;
-  let arrowSide: 'top' | 'bottom' | null = null;
-  let arrowLeftPx = cardWidth / 2;
+  let arrowSide: 'top' | 'bottom' | 'left' | null = null;
+  let arrowOffsetPx = cardWidth / 2;
 
   if (!rect) {
     cardStyle = {
@@ -167,27 +167,44 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({ onClose }) => {
       width: cardWidth,
     };
   } else {
-    const targetCenterX = rect.left + rect.width / 2;
-    const clampedLeft = Math.max(16, Math.min(vw - cardWidth - 16, targetCenterX - cardWidth / 2));
-    arrowLeftPx = Math.max(26, Math.min(cardWidth - 26, targetCenterX - clampedLeft));
+    const isInLeftSidebar = rect.left + rect.width <= 320 && vw >= 960;
+    const spaceRight = vw - (rect.left + rect.width);
 
-    const spaceBelow = vh - (rect.top + rect.height);
-    const placeAbove = spaceBelow < 235 && rect.top > 220;
-
-    if (placeAbove) {
-      arrowSide = 'bottom';
+    if (isInLeftSidebar && spaceRight >= cardWidth + 40) {
+      // Place cleanly to the right of the left sidebar with a left-pointing arrow!
+      arrowSide = 'left';
+      const targetCenterY = rect.top + rect.height / 2;
+      const estimatedCardH = 230;
+      const clampedTop = Math.max(16, Math.min(vh - estimatedCardH - 16, targetCenterY - estimatedCardH / 2));
+      arrowOffsetPx = Math.max(26, Math.min(estimatedCardH - 26, targetCenterY - clampedTop));
       cardStyle = {
-        left: clampedLeft,
-        bottom: vh - rect.top + 26,
+        left: rect.left + rect.width + 26,
+        top: clampedTop,
         width: cardWidth,
       };
     } else {
-      arrowSide = 'top';
-      cardStyle = {
-        left: clampedLeft,
-        top: rect.top + rect.height + 26,
-        width: cardWidth,
-      };
+      const targetCenterX = rect.left + rect.width / 2;
+      const clampedLeft = Math.max(16, Math.min(vw - cardWidth - 16, targetCenterX - cardWidth / 2));
+      arrowOffsetPx = Math.max(26, Math.min(cardWidth - 26, targetCenterX - clampedLeft));
+
+      const spaceBelow = vh - (rect.top + rect.height);
+      const placeAbove = spaceBelow < 235 && rect.top > 220;
+
+      if (placeAbove) {
+        arrowSide = 'bottom';
+        cardStyle = {
+          left: clampedLeft,
+          bottom: vh - rect.top + 26,
+          width: cardWidth,
+        };
+      } else {
+        arrowSide = 'top';
+        cardStyle = {
+          left: clampedLeft,
+          top: rect.top + rect.height + 26,
+          width: cardWidth,
+        };
+      }
     }
   }
 
@@ -212,7 +229,7 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({ onClose }) => {
       <div className="tour-card" style={cardStyle}>
         {/* Animated Pointer Arrow */}
         {arrowSide === 'top' && (
-          <div className="tour-arrow arrow-up" style={{ left: arrowLeftPx }}>
+          <div className="tour-arrow arrow-up" style={{ left: arrowOffsetPx }}>
             <svg width="26" height="24" viewBox="0 0 26 24">
               <path
                 d="M13 1 L24 14 L17 14 L17 23 L9 23 L9 14 L2 14 Z"
@@ -225,10 +242,23 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({ onClose }) => {
           </div>
         )}
         {arrowSide === 'bottom' && (
-          <div className="tour-arrow arrow-down" style={{ left: arrowLeftPx }}>
+          <div className="tour-arrow arrow-down" style={{ left: arrowOffsetPx }}>
             <svg width="26" height="24" viewBox="0 0 26 24">
               <path
                 d="M13 23 L24 10 L17 10 L17 1 L9 1 L9 10 L2 10 Z"
+                fill="#38bdf8"
+                stroke="#0f172a"
+                strokeWidth="1.5"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </div>
+        )}
+        {arrowSide === 'left' && (
+          <div className="tour-arrow arrow-left" style={{ top: arrowOffsetPx }}>
+            <svg width="24" height="26" viewBox="0 0 24 26">
+              <path
+                d="M1 13 L14 2 L14 9 L23 9 L23 17 L14 17 L14 24 Z"
                 fill="#38bdf8"
                 stroke="#0f172a"
                 strokeWidth="1.5"

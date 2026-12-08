@@ -571,21 +571,47 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      {/* ==================== TOP TOOLBAR ==================== */}
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-dot" />
-          <div>
-            <h1>ED-1000B Logic Lab</h1>
-            <span>Simulador Interativo de Circuitos Digitais</span>
+      {/* ==================== LEFT CONTROL SIDEBAR ==================== */}
+      <aside className="sidebar">
+        <div className="sidebar-brand">
+          <div className="brand">
+            <div className="brand-dot" />
+            <div>
+              <h1>ED-1000B Lab</h1>
+              <span>Circuitos Digitais</span>
+            </div>
+          </div>
+          <div className="brand-links">
+            <button
+              className="tool-btn compact tour-trigger-btn"
+              onClick={() => setShowTour(true)}
+              title="Abrir tutorial guiado do simulador"
+            >
+              <HelpCircle size={14} />
+              <span>Tutorial</span>
+            </button>
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="tool-btn compact github-star-btn"
+              data-tour="github-star"
+              title="Ver projeto no GitHub e deixar uma estrela ⭐"
+            >
+              <Star size={13} className="star-icon" />
+              <span>GitHub</span>
+            </a>
           </div>
         </div>
 
         {/* Presets Selector */}
-        <div className="toolbar-group" data-tour="presets">
-          <FolderOpen size={15} className="muted-icon" />
+        <div className="sb-section" data-tour="presets">
+          <div className="sb-label">
+            <FolderOpen size={13} />
+            <span>Montagem (Preset)</span>
+          </div>
           <select
-            className="preset-select"
+            className="preset-select full-width"
             value={activePresetId}
             onChange={(e) => handleLoadPreset(e.target.value)}
             title="Carregar montagem pronta"
@@ -599,21 +625,48 @@ export default function App() {
           </select>
         </div>
 
-        {/* Tool Buttons & Wire Color Palette */}
-        <div className="toolbar-group" data-tour="wiring-tools">
-          <button
-            className={`tool-btn ${mode === 'wire' ? 'active' : ''}`}
-            onClick={() => {
-              setMode('wire');
-              setPlacingIcType(null);
-            }}
-            title="Modo Fio Jumper (Tecla W) — Clique em dois pontos para conectar"
-          >
-            <Cable size={15} />
-            <span>Fio</span>
-          </button>
+        {/* Wiring Tools & Wire Color Palette */}
+        <div className="sb-section" data-tour="wiring-tools">
+          <div className="sb-label">
+            <Cable size={13} />
+            <span>Fios & Ferramentas</span>
+          </div>
+          <div className="sb-row">
+            <button
+              className={`tool-btn flex-1 ${mode === 'wire' ? 'active' : ''}`}
+              onClick={() => {
+                setMode('wire');
+                setPlacingIcType(null);
+              }}
+              title="Modo Fio Jumper (Tecla W) — Clique em dois pontos para conectar"
+            >
+              <Cable size={14} />
+              <span>Fio</span>
+            </button>
 
-          <div className="color-palette" title="Cor do fio jumper">
+            <button
+              className={`tool-btn flex-1 danger-hover ${mode === 'erase' ? 'active-danger' : ''}`}
+              onClick={() => {
+                setMode('erase');
+                setPlacingIcType(null);
+              }}
+              title="Modo Borracha (Tecla E) — Clique em fios ou CIs para remover"
+            >
+              <Eraser size={14} />
+              <span>Remover</span>
+            </button>
+
+            <button
+              className="tool-btn icon-only"
+              onClick={handleUndo}
+              disabled={history.length === 0}
+              title="Desfazer (Ctrl+Z)"
+            >
+              <Undo2 size={14} />
+            </button>
+          </div>
+
+          <div className="color-palette sidebar-palette" title="Cor do fio jumper">
             {WIRE_COLORS.map((wc) => (
               <button
                 key={wc.color}
@@ -628,38 +681,74 @@ export default function App() {
               />
             ))}
           </div>
-
-          <button
-            className={`tool-btn danger-hover ${mode === 'erase' ? 'active-danger' : ''}`}
-            onClick={() => {
-              setMode('erase');
-              setPlacingIcType(null);
-            }}
-            title="Modo Borracha (Tecla E) — Clique em fios ou CIs para remover"
-          >
-            <Eraser size={15} />
-            <span>Remover</span>
-          </button>
-
-          <button
-            className="tool-btn"
-            onClick={handleUndo}
-            disabled={history.length === 0}
-            title="Desfazer (Ctrl+Z)"
-          >
-            <Undo2 size={15} />
-          </button>
         </div>
 
-        {/* Visual Helpers & Utilities */}
-        <div className="toolbar-group">
-          <div className="toolbar-sub" data-tour="view-tools">
+        {/* IC Tray (The 6 Wall ICs) */}
+        <div className="sb-section" data-tour="ic-tray">
+          <div className="sb-label">
+            <Cpu size={13} />
+            <span>CIs do Lab (Clique p/ inserir)</span>
+          </div>
+
+          <div className="ic-grid">
+            {IC_LIST.map((type) => {
+              const def = IC_CATALOG[type];
+              const isPlacing = mode === 'place-ic' && placingIcType === type;
+              return (
+                <div key={type} className={`ic-pill ${isPlacing ? 'placing' : ''}`}>
+                  <button
+                    className="ic-pill-main"
+                    onClick={() => {
+                      if (isPlacing) {
+                        setMode('wire');
+                        setPlacingIcType(null);
+                      } else {
+                        setMode('place-ic');
+                        setPlacingIcType(type);
+                        setSelectedIcId(null);
+                        setSelectedWireId(null);
+                      }
+                    }}
+                  >
+                    <span className="ic-dot" style={{ background: def.accentColor }} />
+                    <strong>{type}</strong>
+                    <span className="ic-gate-tag">{def.gateType}</span>
+                  </button>
+                  <button
+                    className="ic-pill-info"
+                    onClick={() => setDatasheetIc(type)}
+                    title={`Ver pinagem e tabela verdade do ${type}`}
+                  >
+                    ?
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <label className="ttl-toggle" title="Em CIs TTL 74xx reais, pinos de entrada sem fio flutuam em nível ALTO (1)">
+            <input
+              type="checkbox"
+              checked={controls.ttlFloatingHigh}
+              onChange={(e) => setControls((prev) => ({ ...prev, ttlFloatingHigh: e.target.checked }))}
+            />
+            <span>TTL Real (pino aberto = 1)</span>
+          </label>
+        </div>
+
+        {/* View & Debug Tools */}
+        <div className="sb-section" data-tour="view-tools">
+          <div className="sb-label">
+            <Eye size={13} />
+            <span>Visualização & Clock</span>
+          </div>
+          <div className="sb-grid-2">
             <button
               className={`tool-btn ${showPinouts ? 'active-subtle' : ''}`}
               onClick={() => setShowPinouts((v) => !v)}
               title="Exibir nomes dos pinos diretamente nos CIs"
             >
-              <Cpu size={15} />
+              <Cpu size={14} />
               <span>Pinagem</span>
             </button>
 
@@ -668,7 +757,7 @@ export default function App() {
               onClick={() => setShowLiveSignals((v) => !v)}
               title="Destacar trilhas energizadas (Vermelho = HI / Azul = LO)"
             >
-              <Eye size={15} />
+              <Eye size={14} />
               <span>Sinais</span>
             </button>
 
@@ -677,7 +766,8 @@ export default function App() {
               onClick={() => setClocksPaused((v) => !v)}
               title={clocksPaused ? 'Retomar gerador de clock (1Hz / 10Hz / 100Hz)' : 'Pausar clock'}
             >
-              {clocksPaused ? <Play size={15} /> : <Pause size={15} />}
+              {clocksPaused ? <Play size={14} /> : <Pause size={14} />}
+              <span>{clocksPaused ? 'Retomar' : 'Pausar Clk'}</span>
             </button>
 
             <button
@@ -685,12 +775,16 @@ export default function App() {
               onClick={() => setSoundEnabled((v) => !v)}
               title={soundEnabled ? 'Silenciar buzzer' : 'Ativar som do buzzer'}
             >
-              {soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+              {soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+              <span>{soundEnabled ? 'Som On' : 'Mudo'}</span>
             </button>
           </div>
+        </div>
 
+        {/* Schematic & Truth Table CTA */}
+        <div className="sb-section">
           <button
-            className="tool-btn schematic-cta"
+            className="tool-btn schematic-cta full-width justify-center"
             data-tour="schematic-btn"
             onClick={() => setShowSchematicModal(true)}
             title="Gerar Esquemático Lógico (PNG/SVG) e Tabela Verdade do circuito montado"
@@ -698,45 +792,27 @@ export default function App() {
             <GitBranch size={15} />
             <span>Esquemático & Tabela</span>
           </button>
+        </div>
 
-          <div className="toolbar-sub" data-tour="files-tools">
+        {/* Datasheets & JSON Save/Load */}
+        <div className="sb-section" data-tour="files-tools">
+          <div className="sb-row">
             <button
-              className="tool-btn primary-outline"
+              className="tool-btn primary-outline flex-1"
               onClick={() => setDatasheetIc('7400')}
               title="Abrir Datasheet e Tabelas Verdade dos 6 CIs do Lab"
             >
-              <BookOpen size={15} />
+              <BookOpen size={14} />
               <span>Datasheets</span>
             </button>
 
-            <button className="tool-btn" onClick={handleExportJson} title="Salvar circuito em arquivo JSON">
-              <Download size={15} />
+            <button className="tool-btn icon-only" onClick={handleExportJson} title="Salvar circuito em arquivo JSON">
+              <Download size={14} />
             </button>
-            <button className="tool-btn" onClick={() => fileInputRef.current?.click()} title="Carregar circuito JSON">
-              <Upload size={15} />
+            <button className="tool-btn icon-only" onClick={() => fileInputRef.current?.click()} title="Carregar circuito JSON">
+              <Upload size={14} />
             </button>
           </div>
-
-          <button
-            className="tool-btn tour-trigger-btn"
-            onClick={() => setShowTour(true)}
-            title="Abrir tutorial guiado do simulador"
-          >
-            <HelpCircle size={15} />
-            <span>Tutorial</span>
-          </button>
-
-          <a
-            href={GITHUB_REPO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="tool-btn github-star-btn"
-            data-tour="github-star"
-            title="Ver projeto no GitHub e deixar uma estrela ⭐"
-          >
-            <Star size={14} className="star-icon" />
-            <span>GitHub</span>
-          </a>
 
           <input
             ref={fileInputRef}
@@ -746,263 +822,210 @@ export default function App() {
             onChange={handleImportJson}
           />
         </div>
-      </header>
+      </aside>
 
-      {/* ==================== IC TRAY (THE 6 WALL ICs) ==================== */}
-      <section className="ic-tray-bar" data-tour="ic-tray">
-        <div className="tray-label">
-          <span>CIs DO LAB:</span>
-          <small>Clique para encaixar na protoboard</small>
-        </div>
-
-        <div className="ic-chips-row">
-          {IC_LIST.map((type) => {
-            const def = IC_CATALOG[type];
-            const isPlacing = mode === 'place-ic' && placingIcType === type;
-            return (
-              <div key={type} className={`ic-pill ${isPlacing ? 'placing' : ''}`}>
-                <button
-                  className="ic-pill-main"
-                  onClick={() => {
-                    if (isPlacing) {
-                      setMode('wire');
-                      setPlacingIcType(null);
-                    } else {
-                      setMode('place-ic');
-                      setPlacingIcType(type);
-                      setSelectedIcId(null);
-                      setSelectedWireId(null);
-                    }
-                  }}
-                >
-                  <span className="ic-dot" style={{ background: def.accentColor }} />
-                  <strong>{type}</strong>
-                  <span className="ic-gate-tag">{def.gateType}</span>
-                </button>
-                <button
-                  className="ic-pill-info"
-                  onClick={() => setDatasheetIc(type)}
-                  title={`Ver pinagem e tabela verdade do ${type}`}
-                >
-                  ?
-                </button>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* TTL Floating Mode Toggle */}
-        <label className="ttl-toggle" title="Em CIs TTL 74xx reais, pinos de entrada sem fio flutuam em nível ALTO (1)">
-          <input
-            type="checkbox"
-            checked={controls.ttlFloatingHigh}
-            onChange={(e) => setControls((prev) => ({ ...prev, ttlFloatingHigh: e.target.checked }))}
-          />
-          <span>TTL Real (aberto = 1)</span>
-        </label>
-      </section>
-
-      {/* ==================== CONTEXTUAL ALERTS & SELECTION BAR ==================== */}
-      {burnedIcs.length > 0 && (
-        <div className="alert-banner burned">
-          <Flame size={18} />
-          <strong>
-            {burnedIcs.length === 1
-              ? `CI ${burnedIcs[0].type} QUEIMADO!`
-              : `${burnedIcs.length} CIs QUEIMADOS (${burnedIcs.map((i) => i.type).join(', ')})!`}
-          </strong>
-          <span>
-            {burnedIcs[0].burnReason ?? 'O CI sofreu um curto-circuito e parou de funcionar.'}
-          </span>
-          <span className="alert-hint">
-            Corrija o fio em curto antes de trocar o CI (senão o novo queimará também!).
-          </span>
-          <button
-            className="mini-btn replace-btn"
-            onClick={() =>
-              burnedIcs.length === 1
-                ? handleReplaceIc(burnedIcs[0].id)
-                : handleReplaceAllBurned()
-            }
-          >
-            <RefreshCw size={14} />
-            {burnedIcs.length === 1 ? `Trocar CI ${burnedIcs[0].type}` : `Trocar todos (${burnedIcs.length})`}
-          </button>
-        </div>
-      )}
-
-      {sim.overload && (
-        <div className="alert-banner overload">
-          <AlertTriangle size={18} />
-          <strong>DC OVER LOAD!</strong>
-          <span>{sim.overloadReason ?? 'Curto-circuito detectado na bancada!'}</span>
-          <span className="alert-hint">Remova o fio causador do curto (clique direito no fio ou Ctrl+Z).</span>
-        </div>
-      )}
-
-      {mode === 'place-ic' && placingIcType && (
-        <div className="alert-banner info">
-          <Cpu size={16} />
-          <span>
-            Posicione o mouse sobre o vão central de uma das 3 protoboards e clique para encaixar o CI{' '}
-            <strong>{placingIcType} ({IC_CATALOG[placingIcType].gateType})</strong>. (Esc para cancelar)
-          </span>
-        </div>
-      )}
-
-      {selectedIc && (
-        <div className={`selection-bar ${selectedIc.burned ? 'burned-selection' : ''}`}>
-          <div className="sel-info">
-            <span
-              className="ic-dot"
-              style={{ background: selectedIc.burned ? '#ef4444' : IC_CATALOG[selectedIc.type].accentColor }}
-            />
-            <strong>{IC_CATALOG[selectedIc.type].fullName}</strong>
-            {selectedIc.burned ? (
-              <span className="badge burned-badge">
-                🔥 QUEIMADO — {selectedIc.burnReason ?? 'Precisa ser trocado'}
-              </span>
-            ) : (
-              (() => {
-                const pwr = sim.icPowered.get(selectedIc.id);
-                if (!controls.powerOn) return <span className="badge muted">Fonte desligada</span>;
-                if (pwr?.powered) return <span className="badge ok">Alimentado (+5V & GND OK)</span>;
-                return (
-                  <span className="badge warn">
-                    {!pwr?.vccOk && 'Falta +5V (Pino 14) '}
-                    {!pwr?.gndOk && 'Falta GND (Pino 7)'}
-                  </span>
-                );
-              })()
-            )}
-          </div>
-          <div className="sel-actions">
-            {selectedIc.burned ? (
-              <button className="mini-btn replace-btn" onClick={() => handleReplaceIc(selectedIc.id)}>
-                <RefreshCw size={14} /> Trocar CI (Substituir por novo)
-              </button>
-            ) : (
-              !sim.icPowered.get(selectedIc.id)?.powered && (
-                <button className="mini-btn accent" onClick={() => handleAutoPowerIc(selectedIc)}>
-                  <Zap size={14} /> Auto-alimentar (+5V / GND)
-                </button>
-              )
-            )}
-            <button className="mini-btn" onClick={() => setDatasheetIc(selectedIc.type)}>
-              <BookOpen size={14} /> Pinagem
-            </button>
-            <button className="mini-btn danger" onClick={() => handleDeleteIc(selectedIc.id)}>
-              <Trash2 size={14} /> Remover CI
-            </button>
-          </div>
-        </div>
-      )}
-
-      {selectedWireId && (
-        <div className="selection-bar">
-          <div className="sel-info">
-            <Cable size={15} />
-            <span>Fio selecionado</span>
-          </div>
-          <div className="sel-actions">
-            <button className="mini-btn danger" onClick={() => handleDeleteWire(selectedWireId)}>
-              <Trash2 size={14} /> Remover Fio (Del)
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== MAIN ED-1000B WORKBENCH STAGE ==================== */}
-      <main className="workbench-stage">
-        <div className="unit-frame">
-          <Ed1000bUnit
-            ics={ics}
-            wires={wires}
-            controls={controls}
-            sim={sim}
-            mode={mode}
-            placingIcType={placingIcType}
-            activeWireColor={activeWireColor}
-            showPinouts={showPinouts}
-            showLiveSignals={showLiveSignals}
-            selectedIcId={selectedIcId}
-            selectedWireId={selectedWireId}
-            onAddWire={handleAddWire}
-            onDeleteWire={handleDeleteWire}
-            onSelectWire={setSelectedWireId}
-            onPlaceIc={handlePlaceIc}
-            onDeleteIc={handleDeleteIc}
-            onSelectIc={setSelectedIcId}
-            onTogglePower={() =>
-              setControls((prev) => ({ ...prev, powerOn: !prev.powerOn }))
-            }
-            onToggleSwitch={(idx) =>
-              setControls((prev) => {
-                const next = [...prev.switches] as [boolean, boolean, boolean, boolean, boolean];
-                next[idx] = !next[idx];
-                return { ...prev, switches: next };
-              })
-            }
-            onSetPulser={(pressed) =>
-              setControls((prev) => ({ ...prev, pulserPressed: pressed }))
-            }
-            onSetMomentary={(pressed) =>
-              setControls((prev) => ({ ...prev, momentaryPressed: pressed }))
-            }
-            onToggleCommonMode={(side) =>
-              setControls((prev) =>
-                side === 'left'
-                  ? { ...prev, leftCommonMode: prev.leftCommonMode === 'CATHODE' ? 'ANODE' : 'CATHODE' }
-                  : { ...prev, rightCommonMode: prev.rightCommonMode === 'CATHODE' ? 'ANODE' : 'CATHODE' }
-              )
-            }
-            onChangePot={(which, val) =>
-              setControls((prev) =>
-                which === '10k' ? { ...prev, pot10k: val } : { ...prev, pot500k: val }
-              )
-            }
-            onHoverNode={(nodeId, icPin) => setHoverInfo({ nodeId, icPin: icPin ?? null })}
-          />
-        </div>
-      </main>
-
-      {/* ==================== BOTTOM LOGIC PROBE & STATUS BAR ==================== */}
-      <footer className="statusbar" data-tour="statusbar">
-        <div className="probe-readout">
-          <Activity size={15} className="probe-icon" />
-          <span className="probe-title">Ponta de Prova:</span>
-          {hoverInfo.nodeId ? (
-            <>
-              <span className="probe-loc">{getNodeFriendlyName(hoverInfo.nodeId)}</span>
-              {hoverInfo.icPin && <span className="probe-pin">{hoverInfo.icPin}</span>}
-              <span className={`probe-badge level-${hoveredLogicLevel ?? 'Z'}`}>
-                {!controls.powerOn
-                  ? 'DESLIGADO'
-                  : hoveredLogicLevel === 'H'
-                    ? 'HI (+5V / 1)'
-                    : hoveredLogicLevel === 'L'
-                      ? 'LO (0V / 0)'
-                      : hoveredLogicLevel === 'X'
-                        ? 'CURTO / CONFLITO!'
-                        : controls.ttlFloatingHigh
-                          ? 'FLUTUANTE (Z)'
-                          : 'FLUTUANTE (Z)'}
-              </span>
-            </>
-          ) : (
-            <span className="probe-hint">
-              {currentPresetObj ? currentPresetObj.description : 'Passe o mouse sobre qualquer furo ou borne para medir o sinal lógico.'}
+      {/* ==================== RIGHT WORKSPACE COLUMN ==================== */}
+      <div className="workspace-col">
+        {/* ==================== CONTEXTUAL ALERTS & SELECTION BAR ==================== */}
+        {burnedIcs.length > 0 && (
+          <div className="alert-banner burned">
+            <Flame size={17} />
+            <strong>
+              {burnedIcs.length === 1
+                ? `CI ${burnedIcs[0].type} QUEIMADO!`
+                : `${burnedIcs.length} CIs QUEIMADOS (${burnedIcs.map((i) => i.type).join(', ')})!`}
+            </strong>
+            <span>
+              {burnedIcs[0].burnReason ?? 'O CI sofreu um curto-circuito e parou de funcionar.'}
             </span>
-          )}
-        </div>
+            <span className="alert-hint">
+              Corrija o fio em curto antes de trocar o CI (senão o novo queimará também!).
+            </span>
+            <button
+              className="mini-btn replace-btn"
+              onClick={() =>
+                burnedIcs.length === 1
+                  ? handleReplaceIc(burnedIcs[0].id)
+                  : handleReplaceAllBurned()
+              }
+            >
+              <RefreshCw size={14} />
+              {burnedIcs.length === 1 ? `Trocar CI ${burnedIcs[0].type}` : `Trocar todos (${burnedIcs.length})`}
+            </button>
+          </div>
+        )}
 
-        <div className="shortcuts-hint">
-          <span><kbd>1</kbd>–<kbd>5</kbd> Chaves</span>
-          <span><kbd>Espaço</kbd> Pulser</span>
-          <span><kbd>Click Dir.</kbd> Apagar fio</span>
-          <span><kbd>Ctrl+Z</kbd> Desfazer</span>
-        </div>
-      </footer>
+        {sim.overload && (
+          <div className="alert-banner overload">
+            <AlertTriangle size={17} />
+            <strong>DC OVER LOAD!</strong>
+            <span>{sim.overloadReason ?? 'Curto-circuito detectado na bancada!'}</span>
+            <span className="alert-hint">Remova o fio causador do curto (clique direito no fio ou Ctrl+Z).</span>
+          </div>
+        )}
+
+        {mode === 'place-ic' && placingIcType && (
+          <div className="alert-banner info">
+            <Cpu size={15} />
+            <span>
+              Posicione o mouse sobre o vão central de uma das 3 protoboards e clique para encaixar o CI{' '}
+              <strong>{placingIcType} ({IC_CATALOG[placingIcType].gateType})</strong>. (Esc para cancelar)
+            </span>
+          </div>
+        )}
+
+        {selectedIc && (
+          <div className={`selection-bar ${selectedIc.burned ? 'burned-selection' : ''}`}>
+            <div className="sel-info">
+              <span
+                className="ic-dot"
+                style={{ background: selectedIc.burned ? '#ef4444' : IC_CATALOG[selectedIc.type].accentColor }}
+              />
+              <strong>{IC_CATALOG[selectedIc.type].fullName}</strong>
+              {selectedIc.burned ? (
+                <span className="badge burned-badge">
+                  🔥 QUEIMADO — {selectedIc.burnReason ?? 'Precisa ser trocado'}
+                </span>
+              ) : (
+                (() => {
+                  const pwr = sim.icPowered.get(selectedIc.id);
+                  if (!controls.powerOn) return <span className="badge muted">Fonte desligada</span>;
+                  if (pwr?.powered) return <span className="badge ok">Alimentado (+5V & GND OK)</span>;
+                  return (
+                    <span className="badge warn">
+                      {!pwr?.vccOk && 'Falta +5V (Pino 14) '}
+                      {!pwr?.gndOk && 'Falta GND (Pino 7)'}
+                    </span>
+                  );
+                })()
+              )}
+            </div>
+            <div className="sel-actions">
+              {selectedIc.burned ? (
+                <button className="mini-btn replace-btn" onClick={() => handleReplaceIc(selectedIc.id)}>
+                  <RefreshCw size={14} /> Trocar CI (Substituir por novo)
+                </button>
+              ) : (
+                !sim.icPowered.get(selectedIc.id)?.powered && (
+                  <button className="mini-btn accent" onClick={() => handleAutoPowerIc(selectedIc)}>
+                    <Zap size={14} /> Auto-alimentar (+5V / GND)
+                  </button>
+                )
+              )}
+              <button className="mini-btn" onClick={() => setDatasheetIc(selectedIc.type)}>
+                <BookOpen size={14} /> Pinagem
+              </button>
+              <button className="mini-btn danger" onClick={() => handleDeleteIc(selectedIc.id)}>
+                <Trash2 size={14} /> Remover CI
+              </button>
+            </div>
+          </div>
+        )}
+
+        {selectedWireId && (
+          <div className="selection-bar">
+            <div className="sel-info">
+              <Cable size={15} />
+              <span>Fio selecionado</span>
+            </div>
+            <div className="sel-actions">
+              <button className="mini-btn danger" onClick={() => handleDeleteWire(selectedWireId)}>
+                <Trash2 size={14} /> Remover Fio (Del)
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== MAIN ED-1000B WORKBENCH STAGE ==================== */}
+        <main className="workbench-stage">
+          <div className="unit-frame">
+            <Ed1000bUnit
+              ics={ics}
+              wires={wires}
+              controls={controls}
+              sim={sim}
+              mode={mode}
+              placingIcType={placingIcType}
+              activeWireColor={activeWireColor}
+              showPinouts={showPinouts}
+              showLiveSignals={showLiveSignals}
+              selectedIcId={selectedIcId}
+              selectedWireId={selectedWireId}
+              onAddWire={handleAddWire}
+              onDeleteWire={handleDeleteWire}
+              onSelectWire={setSelectedWireId}
+              onPlaceIc={handlePlaceIc}
+              onDeleteIc={handleDeleteIc}
+              onSelectIc={setSelectedIcId}
+              onTogglePower={() =>
+                setControls((prev) => ({ ...prev, powerOn: !prev.powerOn }))
+              }
+              onToggleSwitch={(idx) =>
+                setControls((prev) => {
+                  const next = [...prev.switches] as [boolean, boolean, boolean, boolean, boolean];
+                  next[idx] = !next[idx];
+                  return { ...prev, switches: next };
+                })
+              }
+              onSetPulser={(pressed) =>
+                setControls((prev) => ({ ...prev, pulserPressed: pressed }))
+              }
+              onSetMomentary={(pressed) =>
+                setControls((prev) => ({ ...prev, momentaryPressed: pressed }))
+              }
+              onToggleCommonMode={(side) =>
+                setControls((prev) =>
+                  side === 'left'
+                    ? { ...prev, leftCommonMode: prev.leftCommonMode === 'CATHODE' ? 'ANODE' : 'CATHODE' }
+                    : { ...prev, rightCommonMode: prev.rightCommonMode === 'CATHODE' ? 'ANODE' : 'CATHODE' }
+                )
+              }
+              onChangePot={(which, val) =>
+                setControls((prev) =>
+                  which === '10k' ? { ...prev, pot10k: val } : { ...prev, pot500k: val }
+                )
+              }
+              onHoverNode={(nodeId, icPin) => setHoverInfo({ nodeId, icPin: icPin ?? null })}
+            />
+          </div>
+        </main>
+
+        {/* ==================== BOTTOM LOGIC PROBE & STATUS BAR ==================== */}
+        <footer className="statusbar" data-tour="statusbar">
+          <div className="probe-readout">
+            <Activity size={14} className="probe-icon" />
+            <span className="probe-title">Ponta de Prova:</span>
+            {hoverInfo.nodeId ? (
+              <>
+                <span className="probe-loc">{getNodeFriendlyName(hoverInfo.nodeId)}</span>
+                {hoverInfo.icPin && <span className="probe-pin">{hoverInfo.icPin}</span>}
+                <span className={`probe-badge level-${hoveredLogicLevel ?? 'Z'}`}>
+                  {!controls.powerOn
+                    ? 'DESLIGADO'
+                    : hoveredLogicLevel === 'H'
+                      ? 'HI (+5V / 1)'
+                      : hoveredLogicLevel === 'L'
+                        ? 'LO (0V / 0)'
+                        : hoveredLogicLevel === 'X'
+                          ? 'CURTO / CONFLITO!'
+                          : 'FLUTUANTE (Z)'}
+                </span>
+              </>
+            ) : (
+              <span className="probe-hint">
+                {currentPresetObj ? currentPresetObj.description : 'Passe o mouse sobre qualquer furo ou borne para medir o sinal lógico.'}
+              </span>
+            )}
+          </div>
+
+          <div className="shortcuts-hint">
+            <span><kbd>1</kbd>–<kbd>5</kbd> Chaves</span>
+            <span><kbd>Espaço</kbd> Pulser</span>
+            <span><kbd>Click Dir.</kbd> Apagar fio</span>
+            <span><kbd>Ctrl+Z</kbd> Desfazer</span>
+          </div>
+        </footer>
+      </div>
 
       {/* ==================== DATASHEET MODAL ==================== */}
       {datasheetIc && (
