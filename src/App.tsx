@@ -11,9 +11,11 @@ import {
   Flame,
   FolderOpen,
   GitBranch,
+  HelpCircle,
   Pause,
   Play,
   RefreshCw,
+  Star,
   Trash2,
   Undo2,
   Upload,
@@ -23,6 +25,7 @@ import {
 } from 'lucide-react';
 import { DatasheetModal } from './components/DatasheetModal';
 import { Ed1000bUnit, InteractionMode } from './components/Ed1000bUnit';
+import { GITHUB_REPO_URL, GuidedTour } from './components/GuidedTour';
 import { SchematicModal } from './components/SchematicModal';
 import {
   RAIL_HOLE_COLS,
@@ -54,6 +57,7 @@ const WIRE_COLORS: Array<{ color: WireColor; name: string }> = [
 ];
 
 const STORAGE_KEY = 'ed1000b_saved_circuit_v1';
+const TOUR_SEEN_KEY = 'ed1000b_tour_seen_v1';
 
 interface HistorySnapshot {
   ics: PlacedIc[];
@@ -132,6 +136,22 @@ export default function App() {
   const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
   const [datasheetIc, setDatasheetIc] = useState<IcType | null>(null);
   const [showSchematicModal, setShowSchematicModal] = useState(false);
+  const [showTour, setShowTour] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(TOUR_SEEN_KEY) !== '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleCloseTour = useCallback(() => {
+    setShowTour(false);
+    try {
+      localStorage.setItem(TOUR_SEEN_KEY, '1');
+    } catch {
+      // ignore
+    }
+  }, []);
   const [hoverInfo, setHoverInfo] = useState<{ nodeId: string | null; icPin: string | null }>({
     nodeId: null,
     icPin: null,
@@ -482,6 +502,7 @@ export default function App() {
   // Keyboard shortcuts (1..5 switches, Space pulser, Delete selected, Ctrl+Z undo, W/E tools, Esc cancel)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (showTour) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
 
       if (e.key >= '1' && e.key <= '5') {
@@ -528,7 +549,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [selectedIcId, selectedWireId, handleDeleteIc, handleDeleteWire, handleUndo]);
+  }, [showTour, selectedIcId, selectedWireId, handleDeleteIc, handleDeleteWire, handleUndo]);
 
   const selectedIc = useMemo(
     () => ics.find((i) => i.id === selectedIcId) ?? null,
@@ -561,7 +582,7 @@ export default function App() {
         </div>
 
         {/* Presets Selector */}
-        <div className="toolbar-group">
+        <div className="toolbar-group" data-tour="presets">
           <FolderOpen size={15} className="muted-icon" />
           <select
             className="preset-select"
@@ -579,7 +600,7 @@ export default function App() {
         </div>
 
         {/* Tool Buttons & Wire Color Palette */}
-        <div className="toolbar-group">
+        <div className="toolbar-group" data-tour="wiring-tools">
           <button
             className={`tool-btn ${mode === 'wire' ? 'active' : ''}`}
             onClick={() => {
@@ -632,42 +653,45 @@ export default function App() {
 
         {/* Visual Helpers & Utilities */}
         <div className="toolbar-group">
-          <button
-            className={`tool-btn ${showPinouts ? 'active-subtle' : ''}`}
-            onClick={() => setShowPinouts((v) => !v)}
-            title="Exibir nomes dos pinos diretamente nos CIs"
-          >
-            <Cpu size={15} />
-            <span>Pinagem</span>
-          </button>
+          <div className="toolbar-sub" data-tour="view-tools">
+            <button
+              className={`tool-btn ${showPinouts ? 'active-subtle' : ''}`}
+              onClick={() => setShowPinouts((v) => !v)}
+              title="Exibir nomes dos pinos diretamente nos CIs"
+            >
+              <Cpu size={15} />
+              <span>Pinagem</span>
+            </button>
 
-          <button
-            className={`tool-btn ${showLiveSignals ? 'active-subtle' : ''}`}
-            onClick={() => setShowLiveSignals((v) => !v)}
-            title="Destacar trilhas energizadas (Vermelho = HI / Azul = LO)"
-          >
-            <Eye size={15} />
-            <span>Sinais</span>
-          </button>
+            <button
+              className={`tool-btn ${showLiveSignals ? 'active-subtle' : ''}`}
+              onClick={() => setShowLiveSignals((v) => !v)}
+              title="Destacar trilhas energizadas (Vermelho = HI / Azul = LO)"
+            >
+              <Eye size={15} />
+              <span>Sinais</span>
+            </button>
 
-          <button
-            className={`tool-btn ${clocksPaused ? 'active-warn' : ''}`}
-            onClick={() => setClocksPaused((v) => !v)}
-            title={clocksPaused ? 'Retomar gerador de clock (1Hz / 10Hz / 100Hz)' : 'Pausar clock'}
-          >
-            {clocksPaused ? <Play size={15} /> : <Pause size={15} />}
-          </button>
+            <button
+              className={`tool-btn ${clocksPaused ? 'active-warn' : ''}`}
+              onClick={() => setClocksPaused((v) => !v)}
+              title={clocksPaused ? 'Retomar gerador de clock (1Hz / 10Hz / 100Hz)' : 'Pausar clock'}
+            >
+              {clocksPaused ? <Play size={15} /> : <Pause size={15} />}
+            </button>
 
-          <button
-            className="tool-btn"
-            onClick={() => setSoundEnabled((v) => !v)}
-            title={soundEnabled ? 'Silenciar buzzer' : 'Ativar som do buzzer'}
-          >
-            {soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
-          </button>
+            <button
+              className="tool-btn"
+              onClick={() => setSoundEnabled((v) => !v)}
+              title={soundEnabled ? 'Silenciar buzzer' : 'Ativar som do buzzer'}
+            >
+              {soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+            </button>
+          </div>
 
           <button
             className="tool-btn schematic-cta"
+            data-tour="schematic-btn"
             onClick={() => setShowSchematicModal(true)}
             title="Gerar Esquemático Lógico (PNG/SVG) e Tabela Verdade do circuito montado"
           >
@@ -675,21 +699,45 @@ export default function App() {
             <span>Esquemático & Tabela</span>
           </button>
 
+          <div className="toolbar-sub" data-tour="files-tools">
+            <button
+              className="tool-btn primary-outline"
+              onClick={() => setDatasheetIc('7400')}
+              title="Abrir Datasheet e Tabelas Verdade dos 6 CIs do Lab"
+            >
+              <BookOpen size={15} />
+              <span>Datasheets</span>
+            </button>
+
+            <button className="tool-btn" onClick={handleExportJson} title="Salvar circuito em arquivo JSON">
+              <Download size={15} />
+            </button>
+            <button className="tool-btn" onClick={() => fileInputRef.current?.click()} title="Carregar circuito JSON">
+              <Upload size={15} />
+            </button>
+          </div>
+
           <button
-            className="tool-btn primary-outline"
-            onClick={() => setDatasheetIc('7400')}
-            title="Abrir Datasheet e Tabelas Verdade dos 6 CIs do Lab"
+            className="tool-btn tour-trigger-btn"
+            onClick={() => setShowTour(true)}
+            title="Abrir tutorial guiado do simulador"
           >
-            <BookOpen size={15} />
-            <span>Datasheets</span>
+            <HelpCircle size={15} />
+            <span>Tutorial</span>
           </button>
 
-          <button className="tool-btn" onClick={handleExportJson} title="Salvar circuito em arquivo JSON">
-            <Download size={15} />
-          </button>
-          <button className="tool-btn" onClick={() => fileInputRef.current?.click()} title="Carregar circuito JSON">
-            <Upload size={15} />
-          </button>
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="tool-btn github-star-btn"
+            data-tour="github-star"
+            title="Ver projeto no GitHub e deixar uma estrela ⭐"
+          >
+            <Star size={14} className="star-icon" />
+            <span>GitHub</span>
+          </a>
+
           <input
             ref={fileInputRef}
             type="file"
@@ -701,7 +749,7 @@ export default function App() {
       </header>
 
       {/* ==================== IC TRAY (THE 6 WALL ICs) ==================== */}
-      <section className="ic-tray-bar">
+      <section className="ic-tray-bar" data-tour="ic-tray">
         <div className="tray-label">
           <span>CIs DO LAB:</span>
           <small>Clique para encaixar na protoboard</small>
@@ -919,7 +967,7 @@ export default function App() {
       </main>
 
       {/* ==================== BOTTOM LOGIC PROBE & STATUS BAR ==================== */}
-      <footer className="statusbar">
+      <footer className="statusbar" data-tour="statusbar">
         <div className="probe-readout">
           <Activity size={15} className="probe-icon" />
           <span className="probe-title">Ponta de Prova:</span>
@@ -977,6 +1025,9 @@ export default function App() {
           onClose={() => setShowSchematicModal(false)}
         />
       )}
+
+      {/* ==================== INTERACTIVE GUIDED TOUR ==================== */}
+      {showTour && <GuidedTour onClose={handleCloseTour} />}
     </div>
   );
 }

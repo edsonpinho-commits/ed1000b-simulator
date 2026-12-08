@@ -80,6 +80,42 @@ body,
   flex-wrap: wrap;
 }
 
+.toolbar-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tool-btn.tour-trigger-btn {
+  border-color: rgba(168, 85, 247, 0.55);
+  color: #e9d5ff;
+  background: rgba(168, 85, 247, 0.14);
+}
+
+.tool-btn.tour-trigger-btn:hover {
+  background: rgba(168, 85, 247, 0.25);
+  border-color: #c084fc;
+}
+
+.tool-btn.github-star-btn {
+  text-decoration: none;
+  background: linear-gradient(135deg, #27272a 0%, #18181b 100%);
+  border-color: rgba(250, 204, 21, 0.55);
+  color: #fef08a;
+  font-weight: 600;
+}
+
+.tool-btn.github-star-btn:hover {
+  background: linear-gradient(135deg, #3f3f46 0%, #27272a 100%);
+  border-color: #fde047;
+  color: #fff;
+}
+
+.star-icon {
+  color: #facc15;
+  fill: #facc15;
+}
+
 .muted-icon {
   color: var(--text-muted);
 }
@@ -1120,4 +1156,214 @@ kbd {
 .tt-footnote {
   font-size: 11px;
   color: #94a3b8;
+}
+
+/* ==================== GAME-STYLE GUIDED TOUR ==================== */
+.tour-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  pointer-events: auto;
+}
+
+.tour-dim-full {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 9, 15, 0.76);
+  backdrop-filter: blur(2px);
+}
+
+.tour-spotlight {
+  position: fixed;
+  border-radius: 10px;
+  border: 2.5px solid #38bdf8;
+  box-shadow:
+    0 0 0 9999px rgba(5, 9, 15, 0.74),
+    0 0 22px rgba(56, 189, 248, 0.65);
+  transition: all 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  animation: spotlightPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes spotlightPulse {
+  0%, 100% {
+    box-shadow:
+      0 0 0 9999px rgba(5, 9, 15, 0.74),
+      0 0 16px rgba(56, 189, 248, 0.55);
+  }
+  50% {
+    box-shadow:
+      0 0 0 9999px rgba(5, 9, 15, 0.74),
+      0 0 28px rgba(56, 189, 248, 0.9);
+  }
+}
+
+.tour-card {
+  position: fixed;
+  z-index: 210;
+  background: linear-gradient(165deg, #1b2433 0%, #121822 100%);
+  border: 1.5px solid #38bdf8;
+  border-radius: 14px;
+  padding: 16px 18px;
+  box-shadow: 0 20px 55px rgba(0, 0, 0, 0.75), 0 0 24px rgba(56, 189, 248, 0.25);
+  transition: left 220ms ease, top 220ms ease, bottom 220ms ease;
+}
+
+.tour-arrow {
+  position: absolute;
+  transform: translateX(-50%);
+  pointer-events: none;
+  filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.8));
+}
+
+.tour-arrow.arrow-up {
+  top: -24px;
+  animation: bounceUp 1.05s ease-in-out infinite;
+}
+
+.tour-arrow.arrow-down {
+  bottom: -24px;
+  animation: bounceDown 1.05s ease-in-out infinite;
+}
+
+@keyframes bounceUp {
+  0%, 100% {
+    transform: translate(-50%, 0);
+  }
+  50% {
+    transform: translate(-50%, -6px);
+  }
+}
+
+@keyframes bounceDown {
+  0%, 100% {
+    transform: translate(-50%, 0);
+  }
+  50% {
+    transform: translate(-50%, 6px);
+  }
+}
+
+.tour-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.tour-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 99px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.tour-step-counter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.tour-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+  margin-bottom: 6px;
+}
+
+.tour-body {
+  font-size: 13px;
+  line-height: 1.55;
+  color: #cbd5e1;
+  margin-bottom: 14px;
+}
+
+.tour-github-cta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  padding: 9px 12px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 700;
+  color: #1c1917;
+  background: linear-gradient(135deg, #fde047 0%, #f59e0b 100%);
+  box-shadow: 0 4px 14px rgba(250, 204, 21, 0.35);
+  transition: transform 140ms ease, filter 140ms ease;
+}
+
+.tour-github-cta:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+}
+
+.tour-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.tour-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  border: none;
+  background: #334155;
+  cursor: pointer;
+  padding: 0;
+  transition: all 160ms ease;
+}
+
+.tour-dot.done {
+  background: #0284c7;
+}
+
+.tour-dot.active {
+  width: 22px;
+  background: #38bdf8;
+}
+
+.tour-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tour-skip-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 2px;
+}
+
+.tour-skip-btn:hover {
+  color: #e2e8f0;
+  text-decoration: underline;
+}
+
+.tour-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
