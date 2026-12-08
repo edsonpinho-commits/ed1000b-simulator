@@ -24,7 +24,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { DatasheetModal } from './components/DatasheetModal';
-import { Ed1000bUnit, InteractionMode } from './components/Ed1000bUnit';
+import { Ed1000bUnit, InteractionMode, WireStyle } from './components/Ed1000bUnit';
 import { GITHUB_REPO_URL, GuidedTour } from './components/GuidedTour';
 import { SchematicModal } from './components/SchematicModal';
 import {
@@ -58,6 +58,7 @@ const WIRE_COLORS: Array<{ color: WireColor; name: string }> = [
 
 const STORAGE_KEY = 'ed1000b_saved_circuit_v1';
 const TOUR_SEEN_KEY = 'ed1000b_tour_seen_v1';
+const WIRE_STYLE_KEY = 'ed1000b_wire_style_v1';
 
 interface HistorySnapshot {
   ics: PlacedIc[];
@@ -128,6 +129,14 @@ export default function App() {
   const [clocksPaused, setClocksPaused] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [mode, setMode] = useState<InteractionMode>('wire');
+  const [wireStyle, setWireStyle] = useState<WireStyle>(() => {
+    try {
+      const saved = localStorage.getItem(WIRE_STYLE_KEY);
+      return saved === 'locked' ? 'locked' : 'free';
+    } catch {
+      return 'free';
+    }
+  });
   const [placingIcType, setPlacingIcType] = useState<IcType | null>(null);
   const [activeWireColor, setActiveWireColor] = useState<string>('#3b82f6');
   const [showPinouts, setShowPinouts] = useState(true);
@@ -170,6 +179,14 @@ export default function App() {
       // ignore storage quota
     }
   }, [ics, wires]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(WIRE_STYLE_KEY, wireStyle);
+    } catch {
+      // ignore
+    }
+  }, [wireStyle]);
 
   // Run synchronous circuit simulation
   const sim = useMemo(() => {
@@ -681,6 +698,21 @@ export default function App() {
               />
             ))}
           </div>
+
+          <div className="wire-style-switch" title="Alternar entre fios curvos livres ou retos ortogonais (desviando dos furos)">
+            <button
+              className={`ws-btn ${wireStyle === 'free' ? 'active' : ''}`}
+              onClick={() => setWireStyle('free')}
+            >
+              〜 Livre
+            </button>
+            <button
+              className={`ws-btn ${wireStyle === 'locked' ? 'active' : ''}`}
+              onClick={() => setWireStyle('locked')}
+            >
+              ┐ Travado
+            </button>
+          </div>
         </div>
 
         {/* IC Tray (The 6 Wall ICs) */}
@@ -945,6 +977,7 @@ export default function App() {
               controls={controls}
               sim={sim}
               mode={mode}
+              wireStyle={wireStyle}
               placingIcType={placingIcType}
               activeWireColor={activeWireColor}
               showPinouts={showPinouts}

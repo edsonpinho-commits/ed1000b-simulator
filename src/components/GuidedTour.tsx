@@ -30,8 +30,8 @@ const TOUR_STEPS: TourStep[] = [
     id: 'wiring',
     targetSelector: '[data-tour="wiring-tools"]',
     badge: 'Fios & Cores',
-    title: 'Fios Jumper, Cores e Borracha',
-    body: 'Escolha a cor do fio na paleta (ex.: vermelho para +5V, preto para GND) e clique em dois furos ou bornes para conectar. Para apagar um fio, clique com o botão direito direto nele, use "Remover" (tecla E) ou Ctrl+Z para desfazer.',
+    title: 'Fios Jumper, Cores e Estilo Livre/Travado',
+    body: 'Escolha a cor do fio na paleta e clique em dois furos/bornes para conectar. Você pode alternar entre "Livre" (fios curvos flexíveis) e "Travado" (fios retos 90° passando pelos corredores entre os furos). Para apagar, clique com o botão direito no fio, use "Remover" (E) ou Ctrl+Z.',
   },
   {
     id: 'ic-tray',

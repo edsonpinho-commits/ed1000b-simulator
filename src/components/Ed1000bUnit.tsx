@@ -29,6 +29,7 @@ import { AnalogMeter } from './AnalogMeter';
 import { SevenSegment } from './SevenSegment';
 
 export type InteractionMode = 'wire' | 'place-ic' | 'erase';
+export type WireStyle = 'free' | 'locked';
 
 interface Ed1000bUnitProps {
   ics: PlacedIc[];
@@ -36,6 +37,7 @@ interface Ed1000bUnitProps {
   controls: LabControlsState;
   sim: SimulationResult;
   mode: InteractionMode;
+  wireStyle: WireStyle;
   placingIcType: IcType | null;
   activeWireColor: string;
   showPinouts: boolean;
@@ -57,15 +59,234 @@ interface Ed1000bUnitProps {
   onHoverNode: (nodeId: string | null, icPinInfo?: string | null) => void;
 }
 
-function makeWirePath(x1: number, y1: number, x2: number, y2: number, idSeed: string): string {
+function hashSeed(idSeed: string): number {
+  let hash = 0;
+  for (let i = 0; i < idSeed.length; i++) {
+    hash = (hash * 31 + idSeed.charCodeAt(i)) & 0xffff;
+  }
+  return hash;
+}
+
+// All breadboard & rail hole Y-rows so locked wires always route cleanly through the gaps between rows
+const ALL_HOLE_YS: number[] = [
+  ...RAILS.flatMap((r) => [r.vccY, r.gndY]),
+  ...BOARDS.flatMap((b) => ALL_ROWS.map((row) => b.rowY[row])),
+];
+
+// Wide open horizontal corridors between breadboards/rails (zero holes!)
+const OPEN_CORRIDOR_YS = [143, 182, 318, 351, 486, 519, 662];
+
+const BB_MIN_X = BB_START_X - 4;
+const BB_MAX_X = colToX(BB_COLS) + 4;
+const BB_MIN_Y = 148;
+const BB_MAX_Y = 656;
+
+function isInsideBbX(x: number): boolean {
+  return x >= BB_MIN_X && x <= BB_MAX_X;
+}
+
+function isInsideBbY(y: number): boolean {
+  return y >= BB_MIN_Y && y <= BB_MAX_Y;
+}
+
+/** Snaps any X inside the breadboard matrix to the exact vertical gap between two columns */
+function snapToVerticalAlley(x: number, preferDir: number): number {
+  if (!isInsideBbX(x)) return x;
+  const colFloat = (x - BB_START_X) / COL_PITCH;
+  const alleyIdx = preferDir >= 0 ? Math.floor(colFloat) + 0.5 : Math.ceil(colFloat) - 0.5;
+  const clamped = Math.max(-0.5, Math.min(BB_COLS - 0.5, alleyIdx));
+  return BB_START_X + clamped * COL_PITCH;
+}
+
+/** Snaps any Y inside the breadboard matrix to a hole-free horizontal alley between rows */
+function snapToHorizontalAlley(y: number, preferDir: number): number {
+  if (!isInsideBbY(y)) return y;
+  // Check if y is already at least 4.8px away from every hole row
+  const hitsHole = ALL_HOLE_YS.some((hy) => Math.abs(hy - y) < 4.8);
+  if (!hitsHole) return y;
+
+  // Find nearest hole row and step cleanly into the 6px gap above or below it
+  let nearest = ALL_HOLE_YS[0];
+  let bestD = Math.abs(nearest - y);
+  for (const hy of ALL_HOLE_YS) {
+    const d = Math.abs(hy - y);
+    if (d < bestD) {
+      bestD = d;
+      nearest = hy;
+    }
+  }
+  const candidate = nearest + (preferDir >= 0 ? 6 : -6);
+  if (!ALL_HOLE_YS.some((hy) => Math.abs(hy - candidate) < 4.5)) {
+    return candidate;
+  }
+  return nearest + (preferDir >= 0 ? -6 : 6);
+}
+
+/** Builds a crisp SVG path with rounded 90-degree corners from orthogonal waypoints */
+function buildRoundedOrthogonalPath(rawPts: Array<{ x: number; y: number }>, radius = 4): string {
+  // 1. Remove duplicate consecutive points
+  const dedup: Array<{ x: number; y: number }> = [];
+  for (const p of rawPts) {
+    const last = dedup[dedup.length - 1];
+    if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 0.5) {
+      dedup.push(p);
+    }
+  }
+  if (dedup.length < 2) return '';
+
+  // 2. Collapse collinear intermediate points
+  const pts: Array<{ x: number; y: number }> = [dedup[0]];
+  for (let i = 1; i < dedup.length - 1; i++) {
+    const a = pts[pts.length - 1];
+    const b = dedup[i];
+    const c = dedup[i + 1];
+    const sameX = Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - c.x) < 0.5;
+    const sameY = Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - c.y) < 0.5;
+    if (!sameX && !sameY) {
+      pts.push(b);
+    }
+  }
+  pts.push(dedup[dedup.length - 1]);
+
+  if (pts.length === 2) {
+    return `M ${pts[0].x} ${pts[0].y} L ${pts[1].x} ${pts[1].y}`;
+  }
+
+  let d = `M ${pts[0].x} ${pts[0].y}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const next = pts[i + 1];
+    const v1x = curr.x - prev.x;
+    const v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const d1 = Math.hypot(v1x, v1y);
+    const d2 = Math.hypot(v2x, v2y);
+    const r = Math.min(radius, d1 * 0.45, d2 * 0.45);
+    const pInX = curr.x - (v1x / d1) * r;
+    const pInY = curr.y - (v1y / d1) * r;
+    const pOutX = curr.x + (v2x / d2) * r;
+    const pOutY = curr.y + (v2y / d2) * r;
+    d += ` L ${pInX} ${pInY} Q ${curr.x} ${curr.y} ${pOutX} ${pOutY}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L ${last.x} ${last.y}`;
+  return d;
+}
+
+function makeLockedWirePath(x1: number, y1: number, x2: number, y2: number, idSeed: string): string {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const hash = hashSeed(idSeed);
+  const dirX = dx >= 0 ? 1 : -1;
+  const dirY = dy >= 0 ? 1 : -1;
+
+  // Case 1: Same column (vertical jumper) -> step into adjacent vertical alley between holes
+  if (Math.abs(dx) < 3) {
+    const side = hash % 2 === 0 ? 1 : -1;
+    const vx = isInsideBbX(x1) ? snapToVerticalAlley(x1, side) : x1;
+    return buildRoundedOrthogonalPath([
+      { x: x1, y: y1 },
+      { x: vx, y: y1 },
+      { x: vx, y: y2 },
+      { x: x2, y: y2 },
+    ]);
+  }
+
+  // Case 2: Same row (horizontal jumper) -> step into adjacent horizontal alley between rows
+  if (Math.abs(dy) < 3) {
+    const side = hash % 2 === 0 ? -1 : 1;
+    const hy = isInsideBbY(y1) ? snapToHorizontalAlley(y1, side) : y1;
+    return buildRoundedOrthogonalPath([
+      { x: x1, y: y1 },
+      { x: x1, y: hy },
+      { x: x2, y: hy },
+      { x: x2, y: y2 },
+    ]);
+  }
+
+  // Case 3: General orthogonal route through vertical & horizontal between-hole alleys
+  const vx1 = isInsideBbX(x1) ? snapToVerticalAlley(x1, dirX) : x1;
+  const vx2 = isInsideBbX(x2) ? snapToVerticalAlley(x2, -dirX) : x2;
+
+  // Pick the cleanest horizontal corridor between y1 and y2 (preferring open gaps between boards!)
+  const minY = Math.min(y1, y2);
+  const maxY = Math.max(y1, y2);
+  const corridorsBetween = OPEN_CORRIDOR_YS.filter((cy) => cy > minY + 4 && cy < maxY - 4);
+
+  let hy: number;
+  if (corridorsBetween.length > 0) {
+    // Choose corridor nearest to midpoint, with slight deterministic lane offset so parallel wires stay legible
+    const midY = (y1 + y2) / 2;
+    let bestC = corridorsBetween[0];
+    for (const c of corridorsBetween) {
+      if (Math.abs(c - midY) < Math.abs(bestC - midY)) bestC = c;
+    }
+    const laneJitter = ((hash % 3) - 1) * 1.4;
+    hy = bestC + laneJitter;
+  } else {
+    // Both endpoints are within the same board half -> snap midpoint cleanly between hole rows
+    hy = snapToHorizontalAlley((y1 + y2) / 2, dirY);
+  }
+
+  // For panel jacks outside left/right of the breadboard, route cleanly around the breadboard border
+  const p1OutsideX = !isInsideBbX(x1);
+  const p2OutsideX = !isInsideBbX(x2);
+
+  if (p1OutsideX && !p2OutsideX) {
+    const edgeX = x1 < BB_MIN_X ? 225 + (hash % 3) * 2.5 : 1111 - (hash % 3) * 2.5;
+    const targetHy = snapToHorizontalAlley(y2, -dirY);
+    return buildRoundedOrthogonalPath([
+      { x: x1, y: y1 },
+      { x: edgeX, y: y1 },
+      { x: edgeX, y: targetHy },
+      { x: vx2, y: targetHy },
+      { x: vx2, y: y2 },
+      { x: x2, y: y2 },
+    ]);
+  }
+
+  if (!p1OutsideX && p2OutsideX) {
+    const edgeX = x2 < BB_MIN_X ? 225 + (hash % 3) * 2.5 : 1111 - (hash % 3) * 2.5;
+    const startHy = snapToHorizontalAlley(y1, dirY);
+    return buildRoundedOrthogonalPath([
+      { x: x1, y: y1 },
+      { x: vx1, y: y1 },
+      { x: vx1, y: startHy },
+      { x: edgeX, y: startHy },
+      { x: edgeX, y: y2 },
+      { x: x2, y: y2 },
+    ]);
+  }
+
+  // Standard breadboard-to-breadboard or top/bottom-jack-to-breadboard orthogonal path
+  return buildRoundedOrthogonalPath([
+    { x: x1, y: y1 },
+    { x: vx1, y: y1 },
+    { x: vx1, y: hy },
+    { x: vx2, y: hy },
+    { x: vx2, y: y2 },
+    { x: x2, y: y2 },
+  ]);
+}
+
+function makeWirePath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  idSeed: string,
+  wireStyle: WireStyle
+): string {
+  if (wireStyle === 'locked') {
+    return makeLockedWirePath(x1, y1, x2, y2, idSeed);
+  }
+
   const dx = x2 - x1;
   const dy = y2 - y1;
   const dist = Math.hypot(dx, dy);
-  // Subtle deterministic curve lift so parallel wires look organic and legible
-  let hash = 0;
-  for (let i = 0; i < idSeed.length; i++) {
-    hash = (hash * 31 + idSeed.charCodeAt(i)) & 0xff;
-  }
+  const hash = hashSeed(idSeed) & 0xff;
   const jitter = ((hash % 15) - 7) * 0.9;
 
   // For nearly vertical wires, bow slightly horizontally so they arc naturally like real jumpers
@@ -92,6 +313,7 @@ export const Ed1000bUnit: React.FC<Ed1000bUnitProps> = ({
   controls,
   sim,
   mode,
+  wireStyle,
   placingIcType,
   activeWireColor,
   showPinouts,
@@ -1430,7 +1652,7 @@ export const Ed1000bUnit: React.FC<Ed1000bUnitProps> = ({
           const p1 = getNodeCoords(w.from);
           const p2 = getNodeCoords(w.to);
           if (!p1 || !p2) return null;
-          const d = makeWirePath(p1.x, p1.y, p2.x, p2.y, w.id);
+          const d = makeWirePath(p1.x, p1.y, p2.x, p2.y, w.id, wireStyle);
           const isSelected = selectedWireId === w.id;
           const isHovered = hoveredWireId === w.id;
           const wireState = getStripState(getElectricalGroup(w.from));
@@ -1509,7 +1731,7 @@ export const Ed1000bUnit: React.FC<Ed1000bUnitProps> = ({
         {wireStartCoords && mouseSvg && (
           <g pointerEvents="none">
             <path
-              d={makeWirePath(wireStartCoords.x, wireStartCoords.y, mouseSvg.x, mouseSvg.y, 'preview')}
+              d={makeWirePath(wireStartCoords.x, wireStartCoords.y, mouseSvg.x, mouseSvg.y, 'preview', wireStyle)}
               fill="none"
               stroke={activeWireColor}
               strokeWidth={3.6}
