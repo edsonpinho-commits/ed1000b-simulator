@@ -1,8 +1,10 @@
 import { getElectricalGroup, getIcPinHoleId, PANEL_JACKS } from './boardLayout';
-import { IC_CATALOG } from './icCatalog';
+import { IC_CATALOG, getPowerPins } from './icCatalog';
 import {
   CommonMode,
+  Counter7490State,
   FlipFlopInternalState,
+  SequentialState,
   LabControlsState,
   LogicLevel,
   PlacedIc,
@@ -43,6 +45,42 @@ function defaultFfState(): FlipFlopInternalState {
   return { q1: 0, q1Bar: 1, prevClk1: 0, q2: 0, q2Bar: 1, prevClk2: 0 };
 }
 
+/** Typical 74LS voltages, used only by the voltmeter (logic uses H/L). */
+export const TTL_VOLTS = {
+  outHigh: 3.4, // VOH typical (min. guaranteed 2.7 V)
+  outLow: 0.2, // VOL typical with light load
+  floatingInput: 1.5, // a disconnected 74LS input measures ~1.5 V
+  inputThreshold: 1.3, // real switching point of a 74LS input (VIL max 0.8 V, VIH min 2.0 V)
+};
+
+/** Small deterministic hash so the "random" power-up state is a pure function of (id, seed). */
+function hash32(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/** Power-up state of a 7490: 0000 by default, or pseudo-random per chip when enabled. */
+function powerUp7490State(icId: string, controls: LabControlsState): Counter7490State {
+  if (!controls.ffRandomPowerUp) return { kind: '7490', qa: 0, m5: 0, prevCkA: 0, prevCkB: 0 };
+  const h = hash32(`${icId}:${controls.powerUpSeed ?? 0}:7490`);
+  return { kind: '7490', qa: (h & 1) as 0 | 1, m5: ((h >>> 1) % 5) as Counter7490State['m5'], prevCkA: 0, prevCkB: 0 };
+}
+
+const is7490 = (st: SequentialState): st is Counter7490State => 'kind' in st && st.kind === '7490';
+
+/** Power-up state of a 7474: Q=0 by default, or pseudo-random per chip when enabled. */
+function powerUpFfState(icId: string, controls: LabControlsState): FlipFlopInternalState {
+  if (!controls.ffRandomPowerUp) return defaultFfState();
+  const h = hash32(`${icId}:${controls.powerUpSeed ?? 0}`);
+  const q1 = (h & 1) as 0 | 1;
+  const q2 = ((h >>> 1) & 1) as 0 | 1;
+  return { q1, q1Bar: (1 - q1) as 0 | 1, prevClk1: 0, q2, q2Bar: (1 - q2) as 0 | 1, prevClk2: 0 };
+}
+
 function evalLedGroup(
   levels: [LogicLevel, LogicLevel, LogicLevel, LogicLevel], // [D, C, B, A]
   mode: CommonMode,
@@ -79,7 +117,7 @@ export function simulateCircuit(
   ics: PlacedIc[],
   wires: Wire[],
   controls: LabControlsState,
-  prevFfStates: Map<string, FlipFlopInternalState>,
+  prevFfStates: Map<string, SequentialState>,
   prevGateOutputs: Map<string, 0 | 1> = new Map()
 ): SimulationResult {
   const uf = new UnionFind();
@@ -163,6 +201,7 @@ export function simulateCircuit(
       nextGateOutputs: new Map(),
       oscillating: false,
       hasFeedbackLoop: false,
+      raceCondition: false,
     };
   }
 
@@ -202,7 +241,9 @@ export function simulateCircuit(
     }
   }
 
-  // Potentiometer wiper logic (if ends are driven to H and L, wiper follows knob threshold)
+  // Potentiometer wiper: real voltage for the voltmeter, and the logic level a 74LS
+  // input would read (switching point ~1.3 V, not half of 5 V)
+  const analogVoltage = new Map<string, number>(); // root -> volts (pot wipers)
   const evalPot = (aId: string, wId: string, bId: string, pos: number) => {
     const aLv = baseStates.get(uf.find(aId)) ?? 'Z';
     const bLv = baseStates.get(uf.find(bId)) ?? 'Z';
@@ -211,13 +252,15 @@ export function simulateCircuit(
     if ((aLv === 'H' && bLv === 'L') || (aLv === 'L' && bLv === 'H')) {
       const highAtA = aLv === 'H';
       const v = highAtA ? (1 - pos) * 5 : pos * 5;
-      baseStates.set(wRoot, v >= 2.5 ? 'H' : 'L');
+      analogVoltage.set(wRoot, v);
+      baseStates.set(wRoot, v >= TTL_VOLTS.inputThreshold ? 'H' : 'L');
     }
   };
   evalPot('panel:pot10k_1', 'panel:pot10k_w', 'panel:pot10k_2', controls.pot10k);
   evalPot('panel:pot500k_1', 'panel:pot500k_w', 'panel:pot500k_2', controls.pot500k);
 
-  // Determine which ICs are properly powered (Pin 14 = H, Pin 7 = L) and detect reversed polarity burn
+  // Determine which ICs are properly powered (VCC pin = H, GND pin = L; 14/7 for most chips,
+  // 5/10 for the 7490) and detect reversed polarity burn
   const icPowered = new Map<string, { powered: boolean; vccOk: boolean; gndOk: boolean }>();
   const newlyBurnedIcs = new Map<string, string>();
 
@@ -227,14 +270,15 @@ export function simulateCircuit(
       continue;
     }
     const roots = icPinRoots.get(ic.id)!;
-    const vccLv = baseStates.get(roots[14]) ?? 'Z';
-    const gndLv = baseStates.get(roots[7]) ?? 'Z';
+    const power = getPowerPins(ic.type);
+    const vccLv = baseStates.get(roots[power.vcc]) ?? 'Z';
+    const gndLv = baseStates.get(roots[power.gnd]) ?? 'Z';
 
-    // Reversed polarity: GND (0V) on Pin 14 (VCC) AND +5V on Pin 7 (GND) -> instant burn!
+    // Reversed polarity: GND (0V) on the VCC pin AND +5V on the GND pin -> instant burn!
     if (vccLv === 'L' && gndLv === 'H') {
       newlyBurnedIcs.set(
         ic.id,
-        'Alimentação invertida (+5V no Pino 7 GND e 0V no Pino 14 VCC)!'
+        `Alimentação invertida (+5V no Pino ${power.gnd} GND e 0V no Pino ${power.vcc} VCC)!`
       );
       icPowered.set(ic.id, { powered: false, vccOk: false, gndOk: false });
       if (!overload) {
@@ -250,15 +294,16 @@ export function simulateCircuit(
   }
 
   // Prepare flip-flop states (track which ICs are newly initialized so power-on never causes a phantom clock edge)
-  const workingFf = new Map<string, FlipFlopInternalState>();
+  const workingFf = new Map<string, SequentialState>();
   const newlyInitializedFf = new Set<string>();
   for (const ic of ics) {
-    if (ic.type === '7474') {
+    if (ic.type === '7474' || ic.type === '7490') {
       const prev = prevFfStates.get(ic.id);
-      if (prev) {
+      const prevMatches = prev && (ic.type === '7490') === is7490(prev);
+      if (prev && prevMatches) {
         workingFf.set(ic.id, { ...prev });
       } else {
-        workingFf.set(ic.id, defaultFfState());
+        workingFf.set(ic.id, ic.type === '7490' ? powerUp7490State(ic.id, controls) : powerUpFfState(ic.id, controls));
         newlyInitializedFf.add(ic.id);
       }
     }
@@ -281,7 +326,7 @@ export function simulateCircuit(
   // gates, e.g. an S̅R̅ latch with two NANDs).
   // ---------------------------------------------------------------------------
   type GateUnit = { key: string; inputs: string[]; out: string; fn: (bits: Array<0 | 1>) => 0 | 1 };
-  type FfPin = { key: string; icId: string; out: string; field: 'q1' | 'q1Bar' | 'q2' | 'q2Bar' };
+  type FfPin = { key: string; icId: string; out: string; read: (st: SequentialState) => 0 | 1 };
   const gateUnits: GateUnit[] = [];
   const ffPins: FfPin[] = [];
   const twoInputFn: Record<string, (b: Array<0 | 1>) => 0 | 1> = {
@@ -317,10 +362,17 @@ export function simulateCircuit(
         gateUnits.push({ key: `${ic.id}:${pY}`, inputs: [r[pA]], out: r[pY], fn: (b) => (b[0] ? 0 : 1) });
       }
     } else if (ic.type === '7474') {
-      ffPins.push({ key: `${ic.id}:5`, icId: ic.id, out: r[5], field: 'q1' });
-      ffPins.push({ key: `${ic.id}:6`, icId: ic.id, out: r[6], field: 'q1Bar' });
-      ffPins.push({ key: `${ic.id}:9`, icId: ic.id, out: r[9], field: 'q2' });
-      ffPins.push({ key: `${ic.id}:8`, icId: ic.id, out: r[8], field: 'q2Bar' });
+      const ff = (st: SequentialState) => st as FlipFlopInternalState;
+      ffPins.push({ key: `${ic.id}:5`, icId: ic.id, out: r[5], read: (st) => ff(st).q1 });
+      ffPins.push({ key: `${ic.id}:6`, icId: ic.id, out: r[6], read: (st) => ff(st).q1Bar });
+      ffPins.push({ key: `${ic.id}:9`, icId: ic.id, out: r[9], read: (st) => ff(st).q2 });
+      ffPins.push({ key: `${ic.id}:8`, icId: ic.id, out: r[8], read: (st) => ff(st).q2Bar });
+    } else if (ic.type === '7490') {
+      const cnt = (st: SequentialState) => st as Counter7490State;
+      ffPins.push({ key: `${ic.id}:12`, icId: ic.id, out: r[12], read: (st) => cnt(st).qa });
+      ffPins.push({ key: `${ic.id}:9`, icId: ic.id, out: r[9], read: (st) => (cnt(st).m5 & 1) as 0 | 1 });
+      ffPins.push({ key: `${ic.id}:8`, icId: ic.id, out: r[8], read: (st) => ((cnt(st).m5 >> 1) & 1) as 0 | 1 });
+      ffPins.push({ key: `${ic.id}:11`, icId: ic.id, out: r[11], read: (st) => ((cnt(st).m5 >> 2) & 1) as 0 | 1 });
     }
   }
 
@@ -383,6 +435,7 @@ export function simulateCircuit(
   // Gate memory carried between simulations and between flip-flop passes
   let gateMem = new Map<string, 0 | 1>(prevGateOutputs);
   let oscillating = false;
+  let raceCondition = false;
 
   /**
    * Settles the combinational logic given the current flip-flop outputs.
@@ -391,39 +444,60 @@ export function simulateCircuit(
    * keeps latches made of gates in their stored state. If the values never settle
    * (e.g. an inverter wired to its own input) the circuit is flagged as oscillating.
    */
-  const runCombinationalPass = (ffStates: Map<string, FlipFlopInternalState>): Map<string, LogicLevel> => {
-    const outVals = new Map<string, 0 | 1>();
+  const runCombinationalPass = (ffStates: Map<string, SequentialState>): Map<string, LogicLevel> => {
+    const seedVals = new Map<string, 0 | 1>();
     for (const g of gateUnits) {
       const seeded = gateMem.get(g.key);
-      if (seeded !== undefined) outVals.set(g.key, seeded);
+      if (seeded !== undefined) seedVals.set(g.key, seeded);
     }
     for (const f of ffPins) {
       const st = ffStates.get(f.icId);
-      if (st) outVals.set(f.key, st[f.field]);
+      if (st) seedVals.set(f.key, f.read(st));
     }
 
-    const maxSweeps = 50 + gateUnits.length * 2;
-    let converged = gateUnits.length === 0;
-    for (let sweep = 0; sweep < maxSweeps && !converged; sweep++) {
-      let changed = false;
-      for (const g of gateUnits) {
-        const bits = g.inputs.map((root) => levelToBit(netLevel(root, outVals)));
-        const y = g.fn(bits);
-        if (outVals.get(g.key) !== y) {
-          outVals.set(g.key, y);
-          changed = true;
+    const settle = (order: GateUnit[]) => {
+      const vals = new Map(seedVals);
+      const maxSweeps = 50 + order.length * 2;
+      let done = order.length === 0;
+      for (let sweep = 0; sweep < maxSweeps && !done; sweep++) {
+        let changed = false;
+        for (const g of order) {
+          const bits = g.inputs.map((root) => levelToBit(netLevel(root, vals)));
+          const y = g.fn(bits);
+          if (vals.get(g.key) !== y) {
+            vals.set(g.key, y);
+            changed = true;
+          }
         }
+        if (!changed) done = true;
       }
-      if (!changed) converged = true;
-    }
+      return { vals, done };
+    };
+
+    const { vals: outVals, done: converged } = settle(gateUnits);
     oscillating = !converged;
 
-    const nextMem = new Map<string, 0 | 1>();
-    for (const g of gateUnits) {
-      const v = outVals.get(g.key);
-      if (v !== undefined) nextMem.set(g.key, v);
+    // Race condition: in a loop of gates, settling the gates in the opposite order
+    // reaches a different stable state -> the real result depends on which gate is
+    // faster (e.g. S̅ and R̅ of a NAND latch returning to 1 together, or power-up).
+    if (converged && hasFeedbackLoop) {
+      const reversed = settle([...gateUnits].reverse());
+      if (reversed.done && gateUnits.some((g) => reversed.vals.get(g.key) !== outVals.get(g.key))) {
+        raceCondition = true;
+      }
     }
-    gateMem = nextMem;
+
+    // Remember the settled gate outputs. If the logic oscillates there is no stable state
+    // to remember, so the previous memory is kept: running again with the same inputs then
+    // gives exactly the same result (needed by the app, which re-runs with the committed memory).
+    if (converged) {
+      const nextMem = new Map<string, 0 | 1>();
+      for (const g of gateUnits) {
+        const v = outVals.get(g.key);
+        if (v !== undefined) nextMem.set(g.key, v);
+      }
+      gateMem = nextMem;
+    }
 
     const states = new Map<string, LogicLevel>(baseStates);
     for (const root of rootDrivers.keys()) {
@@ -435,35 +509,90 @@ export function simulateCircuit(
   // Phase 1: Settle combinational logic with previous FF outputs
   let nodeStates = overload ? new Map(baseStates) : runCombinationalPass(workingFf);
 
-  // Sync initial clock levels on newly powered 7474 chips to avoid phantom rising edge on boot
+  // Sync initial clock levels on newly powered 7474/7490 chips to avoid a phantom clock edge on boot
   if (!overload && newlyInitializedFf.size > 0) {
     for (const ic of ics) {
-      if (ic.type !== '7474' || !newlyInitializedFf.has(ic.id)) continue;
+      if (!newlyInitializedFf.has(ic.id)) continue;
       const r = icPinRoots.get(ic.id)!;
       const st = workingFf.get(ic.id)!;
-      st.prevClk1 = readBit(nodeStates, r[3]);
-      st.prevClk2 = readBit(nodeStates, r[11]);
+      if (is7490(st)) {
+        st.prevCkA = readBit(nodeStates, r[14]);
+        st.prevCkB = readBit(nodeStates, r[1]);
+      } else {
+        st.prevClk1 = readBit(nodeStates, r[3]);
+        st.prevClk2 = readBit(nodeStates, r[11]);
+      }
     }
   }
 
-  // Phase 2: Evaluate 7474 Flip-Flops (supports ripple chains of any length)
+  // Phase 2: Evaluate 7474 flip-flops and 7490 counters (supports ripple chains of any length)
   if (!overload) {
     const ff1Latched = new Set<string>();
     const ff2Latched = new Set<string>();
+    const ckaLatched = new Set<string>();
+    const ckbLatched = new Set<string>();
+    // Units whose asynchronous reset/preset was active in the previous pass. A clock edge
+    // that appears right after the reset was CAUSED by the reset (e.g. QA cleared by R0 falls
+    // into CKB, or Q̅ of a cleared 7474 rises into the next stage): in the real chip it
+    // arrives while the reset is still active, so it is ignored.
+    let heldLastPass = new Set<string>();
 
-    // Each ripple stage needs one pass: 2 flip-flops per 7474 (+ margin)
-    const ffCount = ics.filter((ic) => ic.type === '7474').length * 2;
+    // Each ripple stage needs one pass: 2 flip-flops per 7474; a 7490 may need one pass for
+    // CKA, one for CKB (QA -> CKB) and one for an asynchronous reset fed back from its outputs
+    const ffCount =
+      ics.filter((ic) => ic.type === '7474').length * 2 + ics.filter((ic) => ic.type === '7490').length * 4;
     const maxFfPasses = ffCount + 2;
     for (let pass = 0; pass < maxFfPasses; pass++) {
       let anyFfChanged = false;
+      const heldThisPass = new Set<string>();
 
       for (const ic of ics) {
-        if (ic.type !== '7474') continue;
+        if (ic.type !== '7474' && ic.type !== '7490') continue;
         const pwr = icPowered.get(ic.id);
         if (!pwr?.powered) continue;
 
         const r = icPinRoots.get(ic.id)!;
-        const st = workingFf.get(ic.id)!;
+        const seq = workingFf.get(ic.id)!;
+
+        if (is7490(seq)) {
+          // 7490: R9(1)·R9(2) forces 1001 (priority), R0(1)·R0(2) forces 0000, otherwise
+          // CKA↓ toggles QA and CKB↓ advances QB QC QD through 0..4
+          const r0 = readBit(nodeStates, r[2]) & readBit(nodeStates, r[3]);
+          const r9 = readBit(nodeStates, r[6]) & readBit(nodeStates, r[7]);
+          const cka = readBit(nodeStates, r[14]);
+          const ckb = readBit(nodeStates, r[1]);
+          let qa = seq.qa;
+          let m5 = seq.m5;
+          const justReleased = heldLastPass.has(`${ic.id}:R`);
+          if (r9) {
+            qa = 1;
+            m5 = 4;
+            heldThisPass.add(`${ic.id}:R`);
+          } else if (r0) {
+            qa = 0;
+            m5 = 0;
+            heldThisPass.add(`${ic.id}:R`);
+          } else if (!justReleased) {
+            if (!ckaLatched.has(ic.id) && seq.prevCkA === 1 && cka === 0) {
+              qa = (1 - qa) as 0 | 1;
+              ckaLatched.add(ic.id);
+            }
+            if (!ckbLatched.has(ic.id) && seq.prevCkB === 1 && ckb === 0) {
+              m5 = ((m5 + 1) % 5) as Counter7490State['m5'];
+              ckbLatched.add(ic.id);
+            }
+          }
+          if (qa !== seq.qa || m5 !== seq.m5 || cka !== seq.prevCkA || ckb !== seq.prevCkB) {
+            seq.qa = qa;
+            seq.m5 = m5;
+            seq.prevCkA = cka;
+            seq.prevCkB = ckb;
+            anyFfChanged = true;
+          }
+          continue;
+        }
+
+        const st = seq;
 
         // Flip-Flop 1: 1=CLR̅, 2=D, 3=CLK, 4=PRE̅, 5=Q, 6=Q̅
         const clr1 = readBit(nodeStates, r[1]);
@@ -473,6 +602,7 @@ export function simulateCircuit(
 
         let nq1 = st.q1;
         let nq1Bar = st.q1Bar;
+        if (pre1 === 0 || clr1 === 0) heldThisPass.add(`${ic.id}:1`);
         if (pre1 === 0 && clr1 === 0) {
           nq1 = 1;
           nq1Bar = 1;
@@ -482,7 +612,7 @@ export function simulateCircuit(
         } else if (clr1 === 0) {
           nq1 = 0;
           nq1Bar = 1;
-        } else if (!ff1Latched.has(ic.id) && st.prevClk1 === 0 && clk1 === 1) {
+        } else if (!heldLastPass.has(`${ic.id}:1`) && !ff1Latched.has(ic.id) && st.prevClk1 === 0 && clk1 === 1) {
           nq1 = d1;
           nq1Bar = d1 ? 0 : 1;
           ff1Latched.add(ic.id);
@@ -496,6 +626,7 @@ export function simulateCircuit(
 
         let nq2 = st.q2;
         let nq2Bar = st.q2Bar;
+        if (pre2 === 0 || clr2 === 0) heldThisPass.add(`${ic.id}:2`);
         if (pre2 === 0 && clr2 === 0) {
           nq2 = 1;
           nq2Bar = 1;
@@ -505,7 +636,7 @@ export function simulateCircuit(
         } else if (clr2 === 0) {
           nq2 = 0;
           nq2Bar = 1;
-        } else if (!ff2Latched.has(ic.id) && st.prevClk2 === 0 && clk2 === 1) {
+        } else if (!heldLastPass.has(`${ic.id}:2`) && !ff2Latched.has(ic.id) && st.prevClk2 === 0 && clk2 === 1) {
           nq2 = d2;
           nq2Bar = d2 ? 0 : 1;
           ff2Latched.add(ic.id);
@@ -529,6 +660,7 @@ export function simulateCircuit(
         }
       }
 
+      heldLastPass = heldThisPass;
       if (!anyFfChanged) break;
       // Phase 3: Re-settle combinational logic with updated FF outputs
       nodeStates = runCombinationalPass(workingFf);
@@ -603,14 +735,35 @@ export function simulateCircuit(
   // Buzzer
   const buzzerActive = !overload && getJackState('panel:buzzer') === 'H';
 
-  // Voltmeter reading (0..15V): measures difference between V+ and V- probe jacks
-  const vmPosLv = getJackState('panel:vm_pos');
-  const vmNegLv = getJackState('panel:vm_neg');
+  // Voltmeter reading (0..15V): difference between V+ and V- probes, using typical
+  // 74LS voltages (an IC output HIGH measures ~3.4 V, not 5 V)
+  const icInputRoots = new Set<string>();
+  for (const g of gateUnits) for (const inp of g.inputs) icInputRoots.add(inp);
+  for (const ic of ics) {
+    if ((ic.type !== '7474' && ic.type !== '7490') || !icPowered.get(ic.id)?.powered) continue;
+    const r = icPinRoots.get(ic.id)!;
+    for (const pin of IC_CATALOG[ic.type].pins) if (pin.role === 'input') icInputRoots.add(r[pin.pin]);
+  }
+  const netVoltage = (jackId: string): number | null => {
+    const root = uf.find(jackId);
+    const lv = nodeStates.get(root) ?? 'Z';
+    if (lv === 'X') return null;
+    const analog = analogVoltage.get(root);
+    if (analog !== undefined) return analog;
+    const fixed = baseDriverLabels.get(root);
+    if (fixed) return fixed.level === 'H' ? 5.0 : 0.0;
+    if (lv === 'H') return TTL_VOLTS.outHigh;
+    if (lv === 'L') return TTL_VOLTS.outLow;
+    if (icInputRoots.has(root)) return TTL_VOLTS.floatingInput;
+    return null;
+  };
   let voltmeterV = 0;
-  if (!overload && vmPosLv !== 'Z' && vmNegLv !== 'Z') {
-    const vPos = vmPosLv === 'H' ? 5.0 : 0.0;
-    const vNeg = vmNegLv === 'H' ? 5.0 : 0.0;
-    voltmeterV = Math.max(0, vPos - vNeg);
+  if (!overload) {
+    const vPos = netVoltage('panel:vm_pos');
+    const vNeg = netVoltage('panel:vm_neg');
+    if (vPos !== null && vNeg !== null) {
+      voltmeterV = Math.max(0, vPos - vNeg);
+    }
   }
 
   // Ammeter reading (0..1A): realistic quiescent + active current
@@ -642,5 +795,6 @@ export function simulateCircuit(
     nextGateOutputs: gateMem,
     oscillating: !overload && oscillating,
     hasFeedbackLoop,
+    raceCondition: !overload && !oscillating && raceCondition,
   };
 }

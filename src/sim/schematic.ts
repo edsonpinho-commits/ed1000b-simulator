@@ -3,7 +3,10 @@ import { simulateCircuit } from './engine';
 import { IC_CATALOG } from './icCatalog';
 import { IcType, LabControlsState, PlacedIc, Wire } from './types';
 
-export type GateKind = 'NAND' | 'NOT' | 'AND' | 'OR' | 'XOR' | 'DFF';
+export type GateKind = 'NAND' | 'NOT' | 'AND' | 'OR' | 'XOR' | 'DFF' | 'CNT';
+
+/** Rectangular blocks with named pins (7474 flip-flop, 7490 counter) instead of gate symbols. */
+export const isBlockKind = (kind: GateKind) => kind === 'DFF' || kind === 'CNT';
 
 export interface SchematicInput {
   id: string; // e.g. 'panel:sw1'
@@ -61,7 +64,8 @@ export interface SchematicGraph {
   width: number;
   height: number;
   hasSequential: boolean;
-  hasDff: boolean; // circuit uses a 7474
+  hasDff: boolean; // circuit uses a 7474 or a 7490
+  sequentialChips: IcType[]; // which sequential chips are in the circuit ('7474', '7490')
   hasGateFeedback: boolean; // gates wired in a loop (latch / oscillator)
   warnings: string[];
 }
@@ -81,8 +85,10 @@ export interface TruthTableData {
   outputJackNames: string[];
   rows: TruthTableRow[];
   expressions: string[]; // One boolean expression per output
+  minimalExpressions: string[]; // Minimal sum of products per output (same result as a Karnaugh map)
   isSequential: boolean;
   sequentialByGates: boolean; // sequential because gates are wired in a loop (not because of a 7474)
+  sequentialChips: IcType[]; // sequential chips found ('7474', '7490')
 }
 
 class SimpleUF {
@@ -139,7 +145,7 @@ function getGatePinY(gate: SchematicGate, isOutput: boolean, index: number): num
   const list = isOutput ? gate.outputs : gate.inputs;
   const count = list.length;
   if (count === 1) return gate.y + gate.height / 2;
-  const pad = gate.kind === 'DFF' ? 16 : 14;
+  const pad = isBlockKind(gate.kind) ? 16 : 14;
   const usable = gate.height - pad * 2;
   return gate.y + pad + (usable * index) / (count - 1);
 }
@@ -216,8 +222,8 @@ export function extractSchematic(
         layer: 1,
         x: 0,
         y: 0,
-        width: kind === 'DFF' ? 92 : kind === 'NOT' ? 62 : 76,
-        height: kind === 'DFF' ? 96 : 52,
+        width: kind === 'CNT' ? 104 : kind === 'DFF' ? 92 : kind === 'NOT' ? 62 : 76,
+        height: kind === 'CNT' ? 132 : kind === 'DFF' ? 96 : 52,
       };
       allGates.push(g);
       g.outputs.forEach((o, idx) => {
@@ -243,6 +249,9 @@ export function extractSchematic(
       // Order pins cleanly on DFF box: D, CLK, PRE, CLR -> Q, Q̅
       addUnit('A', 'DFF', [2, 3, 4, 1], [5, 6]);
       addUnit('B', 'DFF', [12, 11, 10, 13], [9, 8]);
+    } else if (ic.type === '7490') {
+      // Counter block: CKA, CKB, R0(1), R0(2), R9(1), R9(2) -> QA, QB, QC, QD
+      addUnit('A', 'CNT', [14, 1, 2, 3, 6, 7], [12, 9, 8, 11]);
     }
   });
 
@@ -463,7 +472,7 @@ export function extractSchematic(
       return avgY(a) - avgY(b);
     });
 
-    const colSpacing = list.some((g) => g.kind === 'DFF') ? 132 : ROW_GAP;
+    const colSpacing = list.some((g) => isBlockKind(g.kind)) ? 132 : ROW_GAP;
     const blockH = list.reduce((acc, g, i) => acc + g.height + (i > 0 ? colSpacing - g.height : 0), 0);
     let curY = MARGIN_Y + Math.max(0, (innerHeight - blockH) / 2);
 
@@ -730,7 +739,8 @@ export function extractSchematic(
   const width = Math.max(540, MARGIN_X * 2 + Math.max(1, totalCols) * COL_GAP + 60);
   const height = Math.max(260, maxContentY + 34);
 
-  const hasDff = activeGates.some((g) => g.kind === 'DFF');
+  const hasDff = activeGates.some((g) => isBlockKind(g.kind));
+  const sequentialChips = [...new Set(activeGates.filter((g) => isBlockKind(g.kind)).map((g) => g.icType))];
   const hasGateFeedback = loopSim.hasFeedbackLoop;
   const hasSequential = hasDff || hasGateFeedback;
   const warnings: string[] = [];
@@ -757,6 +767,7 @@ export function extractSchematic(
     height,
     hasSequential,
     hasDff,
+    sequentialChips,
     hasGateFeedback,
     warnings,
   };
@@ -817,6 +828,107 @@ function deriveBooleanExpression(
     .map((r, i) => (r.outputBits[outIdx] === 1 ? i : -1))
     .filter((i) => i >= 0);
   return `${outLabel} = Σm(${mintermIndices.join(', ')})`;
+}
+
+/**
+ * Quine-McCluskey: minimal sum-of-products cover of the given minterms.
+ * Returns implicants as { value, dc } where `dc` has a 1 on every "don't care" bit.
+ * Exact for the sizes used here (up to 5 inputs).
+ */
+export function minimizeSop(n: number, minterms: number[]): Array<{ value: number; dc: number }> {
+  if (minterms.length === 0) return [];
+  type Imp = { value: number; dc: number; covers: number[] };
+  const popcount = (x: number) => {
+    let c = 0;
+    while (x) {
+      c += x & 1;
+      x >>>= 1;
+    }
+    return c;
+  };
+
+  // 1) Combine implicants that differ in exactly one bit until nothing combines
+  let current: Imp[] = minterms.map((m) => ({ value: m, dc: 0, covers: [m] }));
+  const primes: Imp[] = [];
+  while (current.length > 0) {
+    const used = new Set<number>();
+    const next = new Map<string, Imp>();
+    for (let i = 0; i < current.length; i++) {
+      for (let j = i + 1; j < current.length; j++) {
+        const a = current[i];
+        const b = current[j];
+        if (a.dc !== b.dc) continue;
+        const diff = a.value ^ b.value;
+        if (popcount(diff) !== 1) continue;
+        used.add(i);
+        used.add(j);
+        const value = a.value & ~diff;
+        const dc = a.dc | diff;
+        const key = `${value}/${dc}`;
+        if (!next.has(key)) {
+          next.set(key, { value, dc, covers: [...new Set([...a.covers, ...b.covers])].sort((x, y) => x - y) });
+        }
+      }
+    }
+    current.forEach((imp, i) => {
+      if (!used.has(i)) primes.push(imp);
+    });
+    current = [...next.values()];
+  }
+
+  // 2) Smallest set of prime implicants covering every minterm (fewest terms, then fewest literals)
+  const literals = (imp: Imp) => n - popcount(imp.dc);
+  let best: Imp[] | null = null;
+  const cost = (set: Imp[]) => set.length * 100 + set.reduce((acc, imp) => acc + literals(imp), 0);
+  const search = (remaining: number[], chosen: Imp[]) => {
+    if (best && cost(chosen) >= cost(best)) return;
+    if (remaining.length === 0) {
+      best = [...chosen];
+      return;
+    }
+    // Branch on the minterm with fewest options
+    let pivot = remaining[0];
+    let options = primes.filter((p) => p.covers.includes(pivot));
+    for (const m of remaining) {
+      const opts = primes.filter((p) => p.covers.includes(m));
+      if (opts.length < options.length) {
+        pivot = m;
+        options = opts;
+      }
+    }
+    for (const p of options) {
+      search(
+        remaining.filter((m) => !p.covers.includes(m)),
+        [...chosen, p]
+      );
+    }
+  };
+  search([...minterms], []);
+  return (best ?? primes).map(({ value, dc }) => ({ value, dc }));
+}
+
+function deriveMinimalExpression(
+  inputLabels: string[],
+  rows: TruthTableRow[],
+  outIdx: number,
+  outLabel: string
+): string {
+  const n = inputLabels.length;
+  const bits = rows.map((r) => r.outputBits[outIdx]);
+  if (bits.some((b) => b === 'X')) return `${outLabel} = (Indefinido / Curto)`;
+  const minterms = bits.map((b, i) => (b === 1 ? i : -1)).filter((i) => i >= 0);
+  if (minterms.length === 0) return `${outLabel} = 0`;
+  if (minterms.length === rows.length) return `${outLabel} = 1`;
+  const terms = minimizeSop(n, minterms).map(({ value, dc }) => {
+    const lits: string[] = [];
+    for (let i = 0; i < n; i++) {
+      const bit = n - 1 - i; // first input (A) is the MSB
+      if ((dc >> bit) & 1) continue;
+      lits.push((value >> bit) & 1 ? inputLabels[i] : `${inputLabels[i]}̅`);
+    }
+    return lits.length > 0 ? lits.join('·') : '1';
+  });
+  return `${outLabel} = ${terms.join(' + ')}`;
 }
 
 export function generateTruthTable(
@@ -885,6 +997,17 @@ export function generateTruthTable(
         )
       : [];
 
+  // Same text as the textbook expression when they only differ by spacing, so the UI
+  // shows the minimal form only when it adds something
+  const minimalExpressions =
+    rows.length > 0
+      ? outputDefaultLabels.map((lbl, idx) => {
+          const minimal = deriveMinimalExpression(inputDefaultLabels, rows, idx, lbl);
+          const textbook = expressions[idx];
+          return minimal.replace(/\s/g, '') === textbook.replace(/\s/g, '') ? textbook : minimal;
+        })
+      : [];
+
   return {
     inputIds,
     inputDefaultLabels,
@@ -894,7 +1017,9 @@ export function generateTruthTable(
     outputJackNames,
     rows,
     expressions,
+    minimalExpressions,
     isSequential: schematic.hasSequential,
     sequentialByGates: schematic.hasGateFeedback && !schematic.hasDff,
+    sequentialChips: schematic.sequentialChips,
   };
 }

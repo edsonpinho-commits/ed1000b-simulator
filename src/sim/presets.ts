@@ -145,6 +145,35 @@ export const CIRCUIT_PRESETS: CircuitPreset[] = [
     switches: [true, false, false, false, false],
   },
   {
+    id: 'decade-7490',
+    name: 'Contador de Década (7490 + 1Hz)',
+    subtitle: 'Conta 0→9 no display direito (borda de descida)',
+    description:
+      'O 7490 conta de 0 a 9 na borda de DESCIDA do clock de 1Hz, com QA ligado em CKB. Chave 1 em HI zera (R0). Repare: o 7490 é alimentado no pino 5 (+5V) e no pino 10 (GND), não no 14/7!',
+    ics: [{ id: 'ic-7490', type: '7490', board: 0, startCol: 27 }],
+    wires: [
+      ...makePowerRailWires(),
+      // Power: VCC = pin 5 (bottom row, col 31), GND = pin 10 (top row, col 31)
+      { id: 'dc-vcc', from: 'bb:0:j:31', to: 'rail:1:vcc:31', color: '#ef4444' },
+      { id: 'dc-gnd', from: 'bb:0:a:31', to: 'rail:0:gnd:31', color: '#1e293b' },
+      // R9(1) pin 6 (col 32) and R9(2) pin 7 (col 33) to GND: never force 9
+      { id: 'dc-r91', from: 'bb:0:j:32', to: 'rail:1:gnd:32', color: '#1e293b' },
+      { id: 'dc-r92', from: 'bb:0:j:33', to: 'rail:1:gnd:33', color: '#1e293b' },
+      // R0(1) pin 2 (col 28) and R0(2) pin 3 (col 29) to Switch 1: HI resets to 0
+      { id: 'dc-r0-sw', from: 'panel:sw1', to: 'bb:0:j:28', color: '#22c55e' },
+      { id: 'dc-r0-link', from: 'bb:0:i:28', to: 'bb:0:i:29', color: '#22c55e' },
+      // Clock 1Hz -> CKA (pin 14, top col 27); QA (pin 12, top col 29) -> CKB (pin 1, bottom col 27)
+      { id: 'dc-clk', from: 'panel:clk1', to: 'bb:0:a:27', color: '#3b82f6' },
+      { id: 'dc-qa-ckb', from: 'bb:0:b:29', to: 'bb:0:j:27', color: '#eab308' },
+      // Outputs to the right display: QA->A, QB (pin 9, col 32)->B, QC (pin 8, col 33)->C, QD (pin 11, col 30)->D
+      { id: 'dc-qa', from: 'bb:0:c:29', to: 'panel:led_R_A', color: '#f97316' },
+      { id: 'dc-qb', from: 'bb:0:b:32', to: 'panel:led_R_B', color: '#a855f7' },
+      { id: 'dc-qc', from: 'bb:0:b:33', to: 'panel:led_R_C', color: '#f97316' },
+      { id: 'dc-qd', from: 'bb:0:b:30', to: 'panel:led_R_D', color: '#a855f7' },
+    ],
+    switches: [false, false, false, false, false],
+  },
+  {
     id: 'empty',
     name: 'Bancada Limpa (Do Zero)',
     subtitle: 'Protoboard vazia para montar tudo',

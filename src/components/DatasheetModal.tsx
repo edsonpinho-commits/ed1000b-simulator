@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, Cpu } from 'lucide-react';
-import { IC_CATALOG, IC_LIST } from '../sim/icCatalog';
+import { IC_CATALOG, IC_LIST, getPowerPins } from '../sim/icCatalog';
 import { IcType } from '../sim/types';
 
 interface DatasheetModalProps {
@@ -64,7 +64,20 @@ const TRUTH_TABLES: Record<IcType, { headers: string[]; rows: string[][] }> = {
       ['1', '1', '0 / 1', 'X', 'Q₀', 'Q̅₀'],
     ],
   },
+  '7490': {
+    headers: ['R0(1)', 'R0(2)', 'R9(1)', 'R9(2)', 'QD QC QB QA'],
+    rows: [
+      ['1', '1', '0', 'X', '0 0 0 0'],
+      ['1', '1', 'X', '0', '0 0 0 0'],
+      ['X', 'X', '1', '1', '1 0 0 1'],
+      ['0', 'X', '0', 'X', 'CONTA ↓'],
+      ['X', '0', 'X', '0', 'CONTA ↓'],
+    ],
+  },
 };
+
+const pinColor = (role: string) =>
+  role === 'vcc' ? '#ef4444' : role === 'gnd' ? '#94a3b8' : role === 'output' ? '#f59e0b' : role === 'nc' ? '#52525b' : '#38bdf8';
 
 export const DatasheetModal: React.FC<DatasheetModalProps> = ({
   initialIc = '7400',
@@ -74,6 +87,7 @@ export const DatasheetModal: React.FC<DatasheetModalProps> = ({
   const [selected, setSelected] = useState<IcType>(initialIc);
   const ic = IC_CATALOG[selected];
   const table = TRUTH_TABLES[selected];
+  const power = getPowerPins(selected);
 
   const topPins = ic.pins.slice(7).reverse(); // 14 down to 8
   const botPins = ic.pins.slice(0, 7); // 1 up to 7
@@ -122,12 +136,7 @@ export const DatasheetModal: React.FC<DatasheetModalProps> = ({
               {/* Top labels (pins 14..8) */}
               {topPins.map((p, idx) => {
                 const px = 75 + idx * 65;
-                const fill =
-                  p.role === 'vcc'
-                    ? '#ef4444'
-                    : p.role === 'output'
-                      ? '#f59e0b'
-                      : '#38bdf8';
+                const fill = pinColor(p.role);
                 return (
                   <g key={p.pin}>
                     <rect x={px - 10} y={42} width={20} height={18} rx={2} fill="#cbd5e1" />
@@ -156,12 +165,7 @@ export const DatasheetModal: React.FC<DatasheetModalProps> = ({
               {/* Bottom labels (pins 1..7) */}
               {botPins.map((p, idx) => {
                 const px = 75 + idx * 65;
-                const fill =
-                  p.role === 'gnd'
-                    ? '#94a3b8'
-                    : p.role === 'output'
-                      ? '#f59e0b'
-                      : '#38bdf8';
+                const fill = pinColor(p.role);
                 return (
                   <g key={p.pin}>
                     <rect x={px - 10} y={130} width={20} height={18} rx={2} fill="#cbd5e1" />
@@ -206,12 +210,29 @@ export const DatasheetModal: React.FC<DatasheetModalProps> = ({
               <h4>Dicas de Bancada</h4>
               <ul>
                 <li>
-                  <strong>Pino 14 (VCC):</strong> sempre ligue no barramento vermelho <code>+5V</code>.
+                  <strong>Pino {power.vcc} (VCC):</strong> sempre ligue no barramento vermelho <code>+5V</code>.
+                  {selected === '7490' && ' Atenção: no 7490 NÃO é o pino 14!'}
                 </li>
                 <li>
-                  <strong>Pino 7 (GND):</strong> sempre ligue no barramento azul <code>GND</code>.
+                  <strong>Pino {power.gnd} (GND):</strong> sempre ligue no barramento azul <code>GND</code>.
+                  {selected === '7490' && ' (não é o pino 7)'}
                 </li>
-                {selected === '7474' ? (
+                {selected === '7490' ? (
+                  <>
+                    <li>
+                      <strong>Conta na borda de descida (↓):</strong> o clock entra em <code>CKA</code> (pino 14).
+                    </li>
+                    <li>
+                      <strong>Contagem BCD (0 a 9):</strong> ligue <code>QA</code> (pino 12) em <code>CKB</code> (pino 1).
+                    </li>
+                    <li>
+                      <strong>R0 e R9 sem uso:</strong> ligue no <code>GND</code>. Soltos, valem 1 no TTL e o contador fica travado no reset.
+                    </li>
+                    <li>
+                      <strong>Contar até N:</strong> ligue nas entradas R0 as saídas que valem 1 quando a contagem chega em N.
+                    </li>
+                  </>
+                ) : selected === '7474' ? (
                   <>
                     <li>
                       <strong>PRE̅ e CLR̅ ativos em LOW:</strong> mantenha em <code>+5V (1)</code> para operação normal pelo clock.

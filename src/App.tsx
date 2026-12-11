@@ -16,16 +16,19 @@ import {
   Play,
   RefreshCw,
   Star,
+  StepForward,
   Trash2,
   Undo2,
   Upload,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from 'lucide-react';
 import { DatasheetModal } from './components/DatasheetModal';
 import { Ed1000bUnit, InteractionMode, WireStyle } from './components/Ed1000bUnit';
 import { GITHUB_REPO_URL, GuidedTour } from './components/GuidedTour';
+import { LogicAnalyzer } from './components/LogicAnalyzer';
 import { SchematicModal } from './components/SchematicModal';
 import {
   RAIL_HOLE_COLS,
@@ -33,17 +36,40 @@ import {
   getNodeFriendlyName,
 } from './sim/boardLayout';
 import { simulateCircuit } from './sim/engine';
-import { IC_CATALOG, IC_LIST } from './sim/icCatalog';
+import { IC_CATALOG, IC_LIST, getPowerPins } from './sim/icCatalog';
 import { CIRCUIT_PRESETS } from './sim/presets';
 import {
-  FlipFlopInternalState,
   IcType,
   LabControlsState,
   LogicLevel,
   PlacedIc,
+  SequentialState,
+  SimulationResult,
   Wire,
   WireColor,
 } from './sim/types';
+
+/** What the circuit "remembers" between simulations: flip-flops and gate outputs (latches). */
+interface SimMemory {
+  ff: Map<string, SequentialState>; // 7474 flip-flops and 7490 counters
+  gates: Map<string, 0 | 1>;
+}
+const EMPTY_MEMORY: SimMemory = { ff: new Map(), gates: new Map() };
+
+function sameMemory(mem: SimMemory, res: SimulationResult): boolean {
+  if (mem.gates.size !== res.nextGateOutputs.size || mem.ff.size !== res.nextFlipFlopStates.size) return false;
+  for (const [k, v] of res.nextGateOutputs) if (mem.gates.get(k) !== v) return false;
+  for (const [k, v] of res.nextFlipFlopStates) {
+    const o = mem.ff.get(k) as Record<string, unknown> | undefined;
+    if (!o) return false;
+    const n = v as unknown as Record<string, unknown>;
+    const keys = new Set([...Object.keys(o), ...Object.keys(n)]);
+    for (const key of keys) if (o[key] !== n[key]) return false;
+  }
+  return true;
+}
+
+const newPowerUpSeed = () => Math.floor(Math.random() * 1_000_000_000);
 
 const WIRE_COLORS: Array<{ color: WireColor; name: string }> = [
   { color: '#ef4444', name: 'Vermelho (+5V)' },
@@ -124,9 +150,13 @@ export default function App() {
     clock100Hz: false,
     ac5v: false,
     ttlFloatingHigh: true,
+    ffRandomPowerUp: false,
+    powerUpSeed: newPowerUpSeed(),
   });
 
   const [clocksPaused, setClocksPaused] = useState(false);
+  const [showAnalyzer, setShowAnalyzer] = useState(false);
+  const [raceNotice, setRaceNotice] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [mode, setMode] = useState<InteractionMode>('wire');
   const [wireStyle, setWireStyle] = useState<WireStyle>(() => {
@@ -167,14 +197,18 @@ export default function App() {
   });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const ffStateRef = useRef<Map<string, FlipFlopInternalState>>(new Map());
-  // Last output of every gate (`${ic.id}:${pin}`), so latches built from gates keep their state
-  const gateStateRef = useRef<Map<string, 0 | 1>>(new Map());
-  const forgetIcGateState = (icId: string) => {
-    for (const key of [...gateStateRef.current.keys()]) {
-      if (key.startsWith(`${icId}:`)) gateStateRef.current.delete(key);
-    }
-  };
+  // Flip-flop states and last gate outputs (`${ic.id}:${pin}`), so 7474s and latches built
+  // from gates keep their state. Kept in React state: the simulation below is a pure
+  // function of (circuit, controls, memory) and the new memory is committed in an effect.
+  const [simMemory, setSimMemory] = useState<SimMemory>(EMPTY_MEMORY);
+  const forgetIcMemory = useCallback((icId: string) => {
+    setSimMemory((mem) => {
+      const ff = new Map(mem.ff);
+      ff.delete(icId);
+      const gates = new Map([...mem.gates].filter(([key]) => !key.startsWith(`${icId}:`)));
+      return { ff, gates };
+    });
+  }, []);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const oscRef = useRef<OscillatorNode | null>(null);
 
@@ -195,13 +229,27 @@ export default function App() {
     }
   }, [wireStyle]);
 
-  // Run synchronous circuit simulation
-  const sim = useMemo(() => {
-    const res = simulateCircuit(ics, wires, controls, ffStateRef.current, gateStateRef.current);
-    ffStateRef.current = res.nextFlipFlopStates;
-    gateStateRef.current = res.nextGateOutputs;
-    return res;
-  }, [ics, wires, controls]);
+  // Run synchronous circuit simulation (pure: no refs are changed during render)
+  const sim = useMemo(
+    () => simulateCircuit(ics, wires, controls, simMemory.ff, simMemory.gates),
+    [ics, wires, controls, simMemory]
+  );
+
+  // Commit what the circuit remembers (clock edges already seen, latch states).
+  // Re-running with the committed memory gives the same outputs, so this settles in one step.
+  useEffect(() => {
+    setSimMemory((mem) =>
+      sameMemory(mem, sim) ? mem : { ff: sim.nextFlipFlopStates, gates: sim.nextGateOutputs }
+    );
+  }, [sim]);
+
+  // Race condition notice stays until dismissed or the circuit changes
+  useEffect(() => {
+    if (sim.raceCondition) setRaceNotice(true);
+  }, [sim.raceCondition]);
+  useEffect(() => {
+    setRaceNotice(false);
+  }, [ics, wires]);
 
   // Play brief electrical short "zap" sound when an IC burns
   const playBurnZap = useCallback(() => {
@@ -414,15 +462,14 @@ export default function App() {
   const handleReplaceIc = useCallback(
     (id: string) => {
       pushHistory();
-      ffStateRef.current.delete(id);
-      forgetIcGateState(id);
+      forgetIcMemory(id);
       setIcs((prev) =>
         prev.map((ic) =>
           ic.id === id ? { ...ic, burned: false, burnReason: undefined } : ic
         )
       );
     },
-    [pushHistory]
+    [pushHistory, forgetIcMemory]
   );
 
   const handleReplaceAllBurned = useCallback(() => {
@@ -430,12 +477,11 @@ export default function App() {
     setIcs((prev) =>
       prev.map((ic) => {
         if (!ic.burned) return ic;
-        ffStateRef.current.delete(ic.id);
-        forgetIcGateState(ic.id);
+        forgetIcMemory(ic.id);
         return { ...ic, burned: false, burnReason: undefined };
       })
     );
-  }, [pushHistory]);
+  }, [pushHistory, forgetIcMemory]);
 
   const handleAutoPowerIc = useCallback(
     (ic: PlacedIc) => {
@@ -444,25 +490,23 @@ export default function App() {
       const topRailIdx = ic.board; // Board 0->Rail 0, Board 1->Rail 1, Board 2->Rail 2
       const botRailIdx = ic.board === 0 ? 1 : 2; // Board 0->Rail 1, Board 1->Rail 2, Board 2->Rail 2
 
-      if (!pwr?.vccOk) {
-        const vccCol = nearestRailCol(ic.startCol);
-        newWires.push({
-          id: `auto-vcc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          from: `bb:${ic.board}:a:${ic.startCol}`,
-          to: `rail:${topRailIdx}:vcc:${vccCol}`,
-          color: '#ef4444',
-        });
-      }
-      if (!pwr?.gndOk) {
-        const gndCol = nearestRailCol(ic.startCol + 6);
-        const holeRow = ic.board === 2 ? 'f' : 'j';
-        newWires.push({
-          id: `auto-gnd-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          from: `bb:${ic.board}:${holeRow}:${ic.startCol + 6}`,
-          to: `rail:${botRailIdx}:gnd:${gndCol}`,
-          color: '#1e293b',
-        });
-      }
+      // Power pins come from the catalog (pins 14/7 for most chips, 5/10 for the 7490).
+      // A pin on the top row goes to the rail above the board, a bottom-row pin to the rail below.
+      const power = getPowerPins(ic.type);
+      const powerWire = (pin: number, kind: 'vcc' | 'gnd'): Wire => {
+        const isTop = pin >= 8;
+        const col = ic.startCol + (isTop ? 14 - pin : pin - 1);
+        const row = isTop ? 'a' : ic.board === 2 ? 'f' : 'j';
+        const rail = isTop ? topRailIdx : botRailIdx;
+        return {
+          id: `auto-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          from: `bb:${ic.board}:${row}:${col}`,
+          to: `rail:${rail}:${kind}:${nearestRailCol(col)}`,
+          color: kind === 'vcc' ? '#ef4444' : '#1e293b',
+        };
+      };
+      if (!pwr?.vccOk) newWires.push(powerWire(power.vcc, 'vcc'));
+      if (!pwr?.gndOk) newWires.push(powerWire(power.gnd, 'gnd'));
 
       if (newWires.length > 0) {
         pushHistory();
@@ -476,8 +520,7 @@ export default function App() {
     const preset = CIRCUIT_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
     pushHistory();
-    ffStateRef.current = new Map();
-    gateStateRef.current = new Map();
+    setSimMemory(EMPTY_MEMORY);
     setIcs(preset.ics);
     setWires(preset.wires);
     setActivePresetId(preset.id);
@@ -489,6 +532,7 @@ export default function App() {
       setControls((prev) => ({
         ...prev,
         powerOn: true,
+        powerUpSeed: prev.powerOn ? prev.powerUpSeed : newPowerUpSeed(),
         switches: [...preset.switches!] as [boolean, boolean, boolean, boolean, boolean],
       }));
     }
@@ -514,8 +558,7 @@ export default function App() {
         const parsed = JSON.parse(String(reader.result));
         if (Array.isArray(parsed.ics) && Array.isArray(parsed.wires)) {
           pushHistory();
-          ffStateRef.current = new Map();
-          gateStateRef.current = new Map();
+          setSimMemory(EMPTY_MEMORY);
           setIcs(parsed.ics);
           setWires(parsed.wires);
           setActivePresetId('custom');
@@ -528,7 +571,15 @@ export default function App() {
     e.target.value = '';
   };
 
-  // Keyboard shortcuts (1..5 switches, Space pulser, Delete selected, Ctrl+Z undo, W/E tools, Esc cancel)
+  // Step mode: with the clocks paused, each click makes ONE clock edge (all clock outputs together)
+  const handleClockStep = useCallback(() => {
+    setControls((prev) => {
+      const level = !prev.clock1Hz;
+      return { ...prev, clock1Hz: level, clock10Hz: level, clock100Hz: level, ac5v: level };
+    });
+  }, []);
+
+  // Keyboard shortcuts (1..5 switches, Space pulser, N clock step, Delete selected, Ctrl+Z undo, W/E tools, Esc cancel)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (showTour) return;
@@ -563,6 +614,8 @@ export default function App() {
       } else if (e.key.toLowerCase() === 'e') {
         setMode('erase');
         setPlacingIcType(null);
+      } else if (e.key.toLowerCase() === 'n' && clocksPaused) {
+        handleClockStep();
       }
     };
 
@@ -578,7 +631,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [showTour, selectedIcId, selectedWireId, handleDeleteIc, handleDeleteWire, handleUndo]);
+  }, [showTour, selectedIcId, selectedWireId, handleDeleteIc, handleDeleteWire, handleUndo, clocksPaused, handleClockStep]);
 
   const selectedIc = useMemo(
     () => ics.find((i) => i.id === selectedIcId) ?? null,
@@ -778,6 +831,18 @@ export default function App() {
             />
             <span>TTL Real (pino aberto = 1)</span>
           </label>
+
+          <label
+            className="ttl-toggle"
+            title="No 7474 real o estado ao ligar é imprevisível — por isso se dá CLEAR antes de usar. Vale na próxima vez que ligar a bancada."
+          >
+            <input
+              type="checkbox"
+              checked={!!controls.ffRandomPowerUp}
+              onChange={(e) => setControls((prev) => ({ ...prev, ffRandomPowerUp: e.target.checked }))}
+            />
+            <span>7474 liga em estado aleatório</span>
+          </label>
         </div>
 
         {/* View & Debug Tools */}
@@ -816,6 +881,29 @@ export default function App() {
 
             <button
               className="tool-btn"
+              onClick={handleClockStep}
+              disabled={!clocksPaused || !controls.powerOn}
+              title={
+                clocksPaused
+                  ? `Gera uma borda de ${controls.clock1Hz ? 'descida ↓' : 'subida ↑'} em todos os clocks (atalho: N)`
+                  : 'Pause o clock para avançar borda por borda'
+              }
+            >
+              <StepForward size={14} />
+              <span>{clocksPaused ? (controls.clock1Hz ? 'Borda ↓' : 'Borda ↑') : 'Passo'}</span>
+            </button>
+
+            <button
+              className={`tool-btn ${showAnalyzer ? 'active-subtle' : ''}`}
+              onClick={() => setShowAnalyzer((v) => !v)}
+              title="Diagrama de tempo dos sinais (analisador lógico)"
+            >
+              <Activity size={14} />
+              <span>Analisador</span>
+            </button>
+
+            <button
+              className="tool-btn"
               onClick={() => setSoundEnabled((v) => !v)}
               title={soundEnabled ? 'Silenciar buzzer' : 'Ativar som do buzzer'}
             >
@@ -844,7 +932,7 @@ export default function App() {
             <button
               className="tool-btn primary-outline flex-1"
               onClick={() => setDatasheetIc('7400')}
-              title="Abrir Datasheet e Tabelas Verdade dos 6 CIs do Lab"
+              title="Abrir Datasheet e Tabelas Verdade dos CIs do Lab"
             >
               <BookOpen size={14} />
               <span>Datasheets</span>
@@ -919,6 +1007,20 @@ export default function App() {
           </div>
         )}
 
+        {raceNotice && !sim.oscillating && (
+          <div className="alert-banner race">
+            <AlertTriangle size={15} />
+            <strong>Condição de corrida!</strong>
+            <span>
+              O resultado depende de qual porta reage primeiro (ao ligar, ou quando S̅ e R̅ voltam juntos para 1). No CI
+              real é imprevisível; aqui foi escolhido um dos estados.
+            </span>
+            <button className="mini-btn" onClick={() => setRaceNotice(false)} title="Fechar aviso">
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
         {mode === 'place-ic' && placingIcType && (
           <div className="alert-banner info">
             <Cpu size={15} />
@@ -948,8 +1050,8 @@ export default function App() {
                   if (pwr?.powered) return <span className="badge ok">Alimentado (+5V & GND OK)</span>;
                   return (
                     <span className="badge warn">
-                      {!pwr?.vccOk && 'Falta +5V (Pino 14) '}
-                      {!pwr?.gndOk && 'Falta GND (Pino 7)'}
+                      {!pwr?.vccOk && `Falta +5V (Pino ${getPowerPins(selectedIc.type).vcc}) `}
+                      {!pwr?.gndOk && `Falta GND (Pino ${getPowerPins(selectedIc.type).gnd})`}
                     </span>
                   );
                 })()
@@ -1014,7 +1116,11 @@ export default function App() {
               onDeleteIc={handleDeleteIc}
               onSelectIc={setSelectedIcId}
               onTogglePower={() =>
-                setControls((prev) => ({ ...prev, powerOn: !prev.powerOn }))
+                setControls((prev) => ({
+                  ...prev,
+                  powerOn: !prev.powerOn,
+                  powerUpSeed: prev.powerOn ? prev.powerUpSeed : newPowerUpSeed(),
+                }))
               }
               onToggleSwitch={(idx) =>
                 setControls((prev) => {
@@ -1045,6 +1151,15 @@ export default function App() {
             />
           </div>
         </main>
+
+        {/* ==================== LOGIC ANALYZER (TIMING DIAGRAM) ==================== */}
+        <LogicAnalyzer
+          open={showAnalyzer}
+          onClose={() => setShowAnalyzer(false)}
+          sim={sim}
+          ics={ics}
+          wires={wires}
+        />
 
         {/* ==================== BOTTOM LOGIC PROBE & STATUS BAR ==================== */}
         <footer className="statusbar" data-tour="statusbar">
@@ -1077,6 +1192,7 @@ export default function App() {
           <div className="shortcuts-hint">
             <span><kbd>1</kbd>–<kbd>5</kbd> Chaves</span>
             <span><kbd>Espaço</kbd> Pulser</span>
+            {clocksPaused && <span><kbd>N</kbd> Borda do clock</span>}
             <span><kbd>Click Dir.</kbd> Apagar fio</span>
             <span><kbd>Ctrl+Z</kbd> Desfazer</span>
           </div>

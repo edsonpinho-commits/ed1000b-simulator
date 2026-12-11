@@ -146,6 +146,40 @@ export const IC_CATALOG: Record<IcType, IcDefinition> = {
       { pin: 14, name: 'VCC', role: 'vcc', description: 'Alimentação +5V' },
     ],
   },
+  '7490': {
+    type: '7490',
+    shortName: '7490',
+    fullName: 'SN74LS90N — Contador de Década (÷2 e ÷5)',
+    gateType: 'CONT',
+    description:
+      'Contador assíncrono: um divisor por 2 (QA, clock CKA) e um por 5 (QB QC QD, clock CKB), ambos na borda de DESCIDA (↓). Ligue QA em CKB para contar de 0 a 9 (BCD). R0(1)·R0(2) = 1 zera; R9(1)·R9(2) = 1 força 9 (1001) e tem prioridade. ATENÇÃO: VCC no pino 5 e GND no pino 10.',
+    accentColor: '#be185d',
+    pins: [
+      { pin: 1, name: 'CKB', role: 'input', description: 'Clock do divisor por 5 (borda de descida ↓) — ligue em QA para contar até 9' },
+      { pin: 2, name: 'R0(1)', role: 'input', description: 'Reset para 0 (com R0(2) em 1 zera tudo; ligue no GND se não usar)' },
+      { pin: 3, name: 'R0(2)', role: 'input', description: 'Reset para 0 (com R0(1) em 1 zera tudo; ligue no GND se não usar)' },
+      { pin: 4, name: 'NC', role: 'nc', description: 'Não conectado' },
+      { pin: 5, name: 'VCC', role: 'vcc', description: 'Alimentação +5V (pino 5, não o 14!)' },
+      { pin: 6, name: 'R9(1)', role: 'input', description: 'Força 9 (com R9(2) em 1 vai para 1001; ligue no GND se não usar)' },
+      { pin: 7, name: 'R9(2)', role: 'input', description: 'Força 9 (com R9(1) em 1 vai para 1001; ligue no GND se não usar)' },
+      { pin: 8, name: 'QC', role: 'output', description: 'Saída QC (peso 4 no modo BCD)' },
+      { pin: 9, name: 'QB', role: 'output', description: 'Saída QB (peso 2 no modo BCD)' },
+      { pin: 10, name: 'GND', role: 'gnd', description: 'Terra 0V (pino 10, não o 7!)' },
+      { pin: 11, name: 'QD', role: 'output', description: 'Saída QD (peso 8 no modo BCD)' },
+      { pin: 12, name: 'QA', role: 'output', description: 'Saída QA (peso 1 no modo BCD)' },
+      { pin: 13, name: 'NC', role: 'nc', description: 'Não conectado' },
+      { pin: 14, name: 'CKA', role: 'input', description: 'Clock do divisor por 2 (borda de descida ↓)' },
+    ],
+  },
 };
 
-export const IC_LIST: IcType[] = ['7400', '7404', '7408', '7432', '7486', '7474'];
+export const IC_LIST: IcType[] = ['7400', '7404', '7408', '7432', '7486', '7474', '7490'];
+
+/** Power pins of each chip (the 7490 is NOT on 14/7: VCC is pin 5 and GND is pin 10). */
+export function getPowerPins(type: IcType): { vcc: number; gnd: number } {
+  const pins = IC_CATALOG[type].pins;
+  return {
+    vcc: pins.find((p) => p.role === 'vcc')!.pin,
+    gnd: pins.find((p) => p.role === 'gnd')!.pin,
+  };
+}

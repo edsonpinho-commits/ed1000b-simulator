@@ -59,7 +59,7 @@ const TOUR_STEPS: TourStep[] = [
     targetSelector: '[data-tour="files-tools"]',
     badge: 'Datasheets & Arquivos',
     title: 'Datasheets e Salvar/Carregar JSON',
-    body: 'Em "Datasheets" você consulta a pinagem e tabela verdade completa dos 6 CIs. Nos ícones ao lado você baixa sua montagem em arquivo .json para continuar depois ou enviar para os colegas.',
+    body: 'Em "Datasheets" você consulta a pinagem e tabela verdade completa dos CIs do laboratório. Nos ícones ao lado você baixa sua montagem em arquivo .json para continuar depois ou enviar para os colegas.',
   },
   {
     id: 'statusbar',

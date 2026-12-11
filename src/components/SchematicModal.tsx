@@ -23,7 +23,7 @@ function renderGateSymbol(gate: SchematicGate, showPinAnnotations: boolean) {
   const pinY = (isOut: boolean, idx: number) => {
     const list = isOut ? gate.outputs : gate.inputs;
     if (list.length === 1) return y + h / 2;
-    const pad = kind === 'DFF' ? 16 : 14;
+    const pad = kind === 'DFF' || kind === 'CNT' ? 16 : 14;
     return y + pad + ((h - pad * 2) * idx) / (list.length - 1);
   };
 
@@ -99,7 +99,7 @@ function renderGateSymbol(gate: SchematicGate, showPinAnnotations: boolean) {
         />
       </>
     );
-  } else if (kind === 'DFF') {
+  } else if (kind === 'DFF' || kind === 'CNT') {
     body = (
       <>
         <rect
@@ -121,13 +121,14 @@ function renderGateSymbol(gate: SchematicGate, showPinAnnotations: boolean) {
           fontFamily="JetBrains Mono, monospace"
           fill="#1c4e6d"
         >
-          D-FF
+          {kind === 'CNT' ? '7490' : 'D-FF'}
         </text>
         {/* Internal pin labels inside D-FF box */}
         {gate.inputs.map((inp, idx) => {
           const py = pinY(false, idx);
-          const short = inp.name.replace(/^[12]/, '');
-          const isClk = short === 'CLK';
+          const short = kind === 'CNT' ? inp.name : inp.name.replace(/^[12]/, '');
+          const isClk = short === 'CLK' || short === 'CKA' || short === 'CKB';
+          const fallingEdge = kind === 'CNT' && isClk; // 7490 counts on the falling edge: clock with a bubble
           return (
             <g key={inp.pin}>
               {isClk && (
@@ -138,6 +139,7 @@ function renderGateSymbol(gate: SchematicGate, showPinAnnotations: boolean) {
                   strokeWidth={1.8}
                 />
               )}
+              {fallingEdge && <circle cx={x - 4} cy={py} r={3.5} fill={fill} stroke={stroke} strokeWidth={1.6} />}
               <text
                 x={x + (isClk ? 11 : 6)}
                 y={py + 3.5}
@@ -282,7 +284,13 @@ export const SchematicModal: React.FC<SchematicModalProps> = ({
     const cellH = 26;
     const tableW = colCount * cellW;
     const tableH = (truthTable.rows.length + 1) * cellH;
-    const exprH = truthTable.expressions.length * 24 + 16;
+    const exportExprs = [
+      ...truthTable.expressions,
+      ...truthTable.minimalExpressions
+        .filter((m, i) => m !== truthTable.expressions[i])
+        .map((m) => `mín.: ${m}`),
+    ];
+    const exprH = exportExprs.length * 24 + 16;
     const totalW = Math.max(schematic.width, tableW + 80);
     const tableStartY = schematic.height + 24;
     const totalH = tableStartY + exprH + tableH + 36;
@@ -312,7 +320,7 @@ export const SchematicModal: React.FC<SchematicModalProps> = ({
     g.appendChild(div);
 
     // Boolean expressions
-    truthTable.expressions.forEach((expr, idx) => {
+    exportExprs.forEach((expr, idx) => {
       const t = document.createElementNS(ns, 'text');
       t.setAttribute('x', String(totalW / 2));
       t.setAttribute('y', String(tableStartY + 14 + idx * 24));
@@ -457,6 +465,10 @@ export const SchematicModal: React.FC<SchematicModalProps> = ({
     ];
     if (truthTable.expressions.length > 0) {
       lines.push('', ...truthTable.expressions.map((e) => `**${e}**`));
+      const minimal = truthTable.minimalExpressions.filter((m, i) => m !== truthTable.expressions[i]);
+      if (minimal.length > 0) {
+        lines.push('', 'Soma de produtos mínima (mapa de Karnaugh):', ...minimal.map((m) => `**${m}**`));
+      }
     }
     navigator.clipboard.writeText(lines.join('\n')).then(() => {
       setCopiedMd(true);
@@ -709,7 +721,13 @@ export const SchematicModal: React.FC<SchematicModalProps> = ({
               </p>
             ) : truthTable.isSequential ? (
               <p className="tt-note">
-                Este circuito contém um <strong>Flip-Flop D (7474)</strong> — circuitos sequenciais dependem do estado anterior e das bordas de clock (não apenas das entradas combinacionais). O esquemático acima mostra o diagrama lógico completo com os laços de realimentação!
+                Este circuito contém{' '}
+                <strong>
+                  {truthTable.sequentialChips
+                    .map((t) => (t === '7490' ? 'um contador 7490' : 'um Flip-Flop D (7474)'))
+                    .join(' e ')}
+                </strong>{' '}
+                — circuitos sequenciais dependem do estado anterior e das bordas de clock (não apenas das entradas combinacionais), então não existe tabela verdade combinacional. Use o <strong>Analisador</strong> para ver a sequência ao longo do tempo.
               </p>
             ) : truthTable.rows.length === 0 ? (
               <p className="tt-note">
@@ -724,6 +742,23 @@ export const SchematicModal: React.FC<SchematicModalProps> = ({
                         {expr}
                       </code>
                     ))}
+                  </div>
+                )}
+
+                {truthTable.minimalExpressions.some((m, i) => m !== truthTable.expressions[i]) && (
+                  <div className="expr-minimal">
+                    <span className="expr-minimal-label">
+                      Soma de produtos mínima <small>(o mesmo resultado do mapa de Karnaugh)</small>
+                    </span>
+                    <div className="expr-row">
+                      {truthTable.minimalExpressions.map((m, i) =>
+                        m !== truthTable.expressions[i] ? (
+                          <code key={i} className="expr-pill minimal">
+                            {m}
+                          </code>
+                        ) : null
+                      )}
+                    </div>
                   </div>
                 )}
 

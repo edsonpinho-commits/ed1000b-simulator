@@ -1,4 +1,4 @@
-export type IcType = '7400' | '7404' | '7408' | '7432' | '7486' | '7474';
+export type IcType = '7400' | '7404' | '7408' | '7432' | '7486' | '7474' | '7490';
 
 export type LogicLevel = 'H' | 'L' | 'Z' | 'X'; // H=5V, L=0V, Z=Floating, X=Short/Contention
 
@@ -39,6 +39,18 @@ export interface FlipFlopInternalState {
   prevClk2: 0 | 1;
 }
 
+/** 7490: divide-by-2 (QA, clock CKA) + divide-by-5 (QB QC QD, clock CKB), both on the falling edge. */
+export interface Counter7490State {
+  kind: '7490';
+  qa: 0 | 1;
+  m5: 0 | 1 | 2 | 3 | 4; // QD QC QB as a binary number (0..4)
+  prevCkA: 0 | 1;
+  prevCkB: 0 | 1;
+}
+
+/** Memory of a sequential IC (7474 or 7490). */
+export type SequentialState = FlipFlopInternalState | Counter7490State;
+
 export interface LabControlsState {
   powerOn: boolean;
   switches: [boolean, boolean, boolean, boolean, boolean]; // SW1..SW5 (true = HI, false = LO)
@@ -53,6 +65,8 @@ export interface LabControlsState {
   clock100Hz: boolean;
   ac5v: boolean;
   ttlFloatingHigh: boolean;
+  ffRandomPowerUp?: boolean; // 7474 powers up in a pseudo-random state (like the real chip)
+  powerUpSeed?: number; // changes every time the bench is switched on
 }
 
 export interface SimulationResult {
@@ -69,16 +83,17 @@ export interface SimulationResult {
   buzzerActive: boolean;
   voltmeterV: number; // 0..15V
   ammeterA: number; // 0..1A
-  nextFlipFlopStates: Map<string, FlipFlopInternalState>;
+  nextFlipFlopStates: Map<string, SequentialState>; // 7474 and 7490 states by ic.id
   nextGateOutputs: Map<string, 0 | 1>; // `${ic.id}:${pin}` -> last gate output (memory for gate latches)
   oscillating: boolean; // combinational logic never settled (e.g. inverter wired to its own input)
   hasFeedbackLoop: boolean; // a gate output feeds back to its own input through gates (latch/oscillator)
+  raceCondition: boolean; // a gate loop could settle in two different states depending on gate speed
 }
 
 export interface PinDefinition {
   pin: number; // 1..14
   name: string;
-  role: 'input' | 'output' | 'vcc' | 'gnd';
+  role: 'input' | 'output' | 'vcc' | 'gnd' | 'nc'; // nc = not connected inside the chip
   description: string;
 }
 

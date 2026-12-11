@@ -16,7 +16,7 @@ import {
   getIcPinHoleId,
   getNodeCoords,
 } from '../sim/boardLayout';
-import { IC_CATALOG } from '../sim/icCatalog';
+import { IC_CATALOG, getPowerPins } from '../sim/icCatalog';
 import {
   IcType,
   LabControlsState,
@@ -1452,7 +1452,7 @@ export const Ed1000bUnit: React.FC<Ed1000bUnitProps> = ({
             <title>
               {isBurned
                 ? `🔥 CI ${ic.type} QUEIMADO! ${ic.burnReason ?? 'Sofreu curto-circuito.'} Clique no CI para substituí-lo por um novo.`
-                : `${def.fullName} — ${pwr?.powered ? 'Alimentado (+5V / GND OK)' : !controls.powerOn ? 'Fonte desligada' : `Sem alimentação! (${!pwr?.vccOk ? 'Falta +5V no Pino 14' : ''}${!pwr?.vccOk && !pwr?.gndOk ? ' e ' : ''}${!pwr?.gndOk ? 'Falta GND no Pino 7' : ''})`}`}
+                : `${def.fullName} — ${pwr?.powered ? 'Alimentado (+5V / GND OK)' : !controls.powerOn ? 'Fonte desligada' : `Sem alimentação! (${!pwr?.vccOk ? `Falta +5V no Pino ${getPowerPins(ic.type).vcc}` : ''}${!pwr?.vccOk && !pwr?.gndOk ? ' e ' : ''}${!pwr?.gndOk ? `Falta GND no Pino ${getPowerPins(ic.type).gnd}` : ''})`}`}
             </title>
 
             {/* 14 Metallic DIP Pins */}
@@ -1583,7 +1583,9 @@ export const Ed1000bUnit: React.FC<Ed1000bUnitProps> = ({
                         ? '#1e293b'
                         : p.role === 'output'
                           ? '#b45309'
-                          : '#0369a1';
+                          : p.role === 'nc'
+                            ? '#52525b'
+                            : '#0369a1';
                   return (
                     <g key={`po-${p.pin}`}>
                       <rect x={px - 6} y={py - 6} width={12} height={8} rx={1.5} fill={bg} opacity={0.92} />
@@ -1596,7 +1598,7 @@ export const Ed1000bUnit: React.FC<Ed1000bUnitProps> = ({
                         fill="#fff"
                         fontFamily="JetBrains Mono, monospace"
                       >
-                        {p.name.replace('̅', '')}
+                        {p.name.replace('̅', '').replace(/[()]/g, '')}
                       </text>
                     </g>
                   );
